@@ -2,17 +2,28 @@
 
 A lightweight, local-only color-harmony companion for **Adobe Lightroom Classic** (v13.0+).
 
-ColorCode extracts a photo's dominant colors in OKLab space, plots them on an interactive RYB/RGB wheel, ranks classic color harmonies by least disruption, previews edits live with WebGL2, and sends non-destructive **Point Color** (`PointColors`) or **Color Mixer** adjustments back to Lightroom Classic.
+Standalone color-harmony tools help you plan cohesive palettes, but they leave you stuck with two tedious bottlenecks: **manually sampling dominant colors** one by one, and **recreating every shift by hand** inside your editor.
+
+**ColorCode removes both.** With one menu click from Lightroom Classic's Develop module, it extracts your photo's perceptually dominant colors, ranks classic harmonies by minimal disruption, previews the grade live via WebGL2, and writes the approved shifts straight back to your RAW file's **Point Color** (`PointColors`) or **Color Mixer** sliders—with full non-destructive editability and single-step Undo.
 
 ![ColorCode running in Lightroom Classic Bridge mode with the RGB color wheel, harmony picker, and Apply to Lightroom controls](docs/screenshots/workspace.jpg)
 
+## How It Works
+
+1. In Lightroom Classic (**Develop** or **Library**), run **File → Plug-in Extras → ColorCode...**.
+2. ColorCode opens as a lightweight overlay, extracts 3–6 dominant colors in **OKLab** space (ignoring neutral grays, crushed blacks, and blown highlights), and scores harmonies on an interactive color wheel.
+3. Pick a harmony (or match a reference image), tune strength, skin-tone protection, and pinned swatches while previewing live in WebGL2.
+4. Click **Apply to Lightroom**—shifts are written directly to `PointColors` or `Color Mixer` as a single History step (`Ctrl+Z` / `Cmd+Z` to undo), and the app closes cleanly with no background daemons.
+
+No accounts, no cloud sync, no telemetry, and no destructive TIFF/PSD exports.
+
 ## Highlights
 
-- **Perceptual Color Extraction** — OKLab palette extraction with skin-tone protection, pinning, custom hex picking, and Lightroom duplicate-merge detection.
-- **Interactive Harmony Engine** — Ranks Triadic, Split-Complementary, Square, Complementary, Analogous, and Monochromatic schemes by smallest required hue shift, plus **Auto grade** and **Saved Looks**.
-- **Reference Match** — Match any photo's palette and shadow/midtone/highlight tint balance to a reference image.
+- **Perceptual Color Extraction** — Automated OKLab clustering with skin-tone protection, swatch pinning, custom hex picking, and Lightroom duplicate-merge detection.
+- **Artistic Harmony Engine** — Ranks Triadic, Split-Complementary, Square, Complementary, Analogous, and Monochromatic schemes by smallest required hue shift, plus **Auto grade**, shift caps, and **Saved Looks**.
+- **Reference Match** — Transfer palette feel and shadow/midtone/highlight tint balance from any reference image.
 - **Live WebGL2 Preview** — Instant `Before` / `After` / `Split` comparison (hold `Space` to peek original, `R` to peek reference) on dark, mid-gray, or light backdrops.
-- **Non-Destructive Lightroom Bridge** — Applies adjustments via `Point Color` or `Color Mixer` (`append` or `replace`), exports `.XMP` presets, or copies bridge JSON directly.
+- **Standalone Mode** — Works without Lightroom via drag-and-drop, `.XMP` preset export, and copyable bridge JSON.
 
 ### Color Wheel Modes (`Tones` vs `Pure Hue`)
 
