@@ -1,0 +1,199 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #181818;
+  --color-surface: #1e1e1e;
+  --color-panel: #262626;
+  --color-elevated: #333333;
+  --color-border-subtle: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.16);
+  --color-ink-primary: #e5e5e5;
+  --color-ink-secondary: #a3a3a3;
+  --color-ink-muted: #737373;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #1e1e1e;
+    color: #e5e5e5;
+    font-family: var(--font-sans);
+    font-optical-sizing: auto;
+    font-synthesis: none;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  [role="button"] {
+    user-select: none;
+  }
+
+  ::selection {
+    background-color: rgba(229, 229, 229, 0.22);
+    color: #fafafa;
+  }
+
+  /* Subtle darkroom scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
+}
+
+.tabular-nums-data {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1, "calt" 1, "ss02" 1;
+}
+
+.slashed-zero-data {
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: "tnum" 1, "zero" 1, "ss02" 1;
+}
+
+/* Tactile button shadow anatomy (neutral light source from top) */
+.btn-surface {
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
+    0 1px 1px rgba(10, 10, 10, 0.28),
+    0 2px 4px rgba(10, 10, 10, 0.22),
+    0 4px 10px rgba(10, 10, 10, 0.14),
+    0 0 0 0.5px rgba(10, 10, 10, 0.45);
+}
+
+.btn-primary-neutral {
+  position: relative;
+  background-color: #e5e5e5;
+  color: #141414;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    inset 0 -1px 0 rgba(10, 10, 10, 0.18),
+    0 1px 1px rgba(10, 10, 10, 0.35),
+    0 2px 6px rgba(10, 10, 10, 0.28),
+    0 6px 14px rgba(10, 10, 10, 0.2),
+    0 0 0 0.5px rgba(10, 10, 10, 0.5);
+}
+
+.btn-primary-neutral:disabled {
+  background-color: #3a3a3a;
+  color: #737373;
+  border-color: rgba(255, 255, 255, 0.06);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* Hit target expansion helper (min 32px accessible area) */
+.hit-expand {
+  position: relative;
+}
+
+.hit-expand::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  pointer-events: auto;
+}
+
+/* Custom range slider for Strength */
+input[type="range"].cc-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].cc-slider:focus-visible {
+  outline: 1px solid rgba(229, 229, 229, 0.5);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+input[type="range"].cc-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #e5e5e5 var(--slider-pct, 75%),
+    rgba(255, 255, 255, 0.14) var(--slider-pct, 75%)
+  );
+}
+
+input[type="range"].cc-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 9999px;
+  background: #e5e5e5;
+  border: 1px solid rgba(20, 20, 20, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 1px 3px rgba(10, 10, 10, 0.5),
+    0 0 0 2px rgba(30, 30, 30, 0.9);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type="range"].cc-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+input[type="range"].cc-slider:active::-webkit-slider-thumb {
+  transform: scale(0.95);
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-pulse {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-pulse {
+    animation: none;
+    background: rgba(255, 255, 255, 0.06);
+  }
+  input[type="range"].cc-slider::-webkit-slider-thumb {
+    transition: none;
+  }
+}

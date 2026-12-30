@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "applied": true,
+  "applyMode": "append",
+  "harmony": "complementary",
+  "strength": 0.75,
+  "pointColors": [
+    "0.083333, 0.450000, 0.520000, 0.062500, 0.000000, 0.000000, 0.000000, 0.000000, 0.500000, 0.000000, 0.000000, 0.000000, 1.000000, 0.000000, 0.000000, 0.000000, 1.000000, 0.000000, 0.000000"
+  ],
+  "pointColorTables": [
+    {
+      "SrcHue": 0.083333,
+      "SrcSat": 0.45,
+      "SrcLum": 0.52,
+      "HueShift": 0.0625,
+      "SatScale": 0,
+      "LumScale": 0,
+      "RangeAmount": 0.5,
+      "HueRange": {
+        "LowerNone": 0,
+        "LowerFull": 0.33,
+        "UpperFull": 0.67,
+        "UpperNone": 1
+      },
+      "SatRange": {
+        "LowerNone": 0,
+        "LowerFull": 0.27,
+        "UpperFull": 0.63,
+        "UpperNone": 1
+      },
+      "LumRange": {
+        "LowerNone": 0,
+        "LowerFull": 0.34,
+        "UpperFull": 0.7,
+        "UpperNone": 1
+      }
+    }
+  ]
+}
