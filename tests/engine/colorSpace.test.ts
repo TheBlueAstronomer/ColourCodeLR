@@ -19,6 +19,7 @@ import {
   shortestAngularDelta,
   srgbToLinear,
 } from "../../src/engine";
+import { srgbToLinearByte } from "../../src/engine/colorSpace";
 
 describe("colorSpace", () => {
   it("round-trips sRGB <-> Linear accurately across [0, 1]", () => {
@@ -26,7 +27,11 @@ describe("colorSpace", () => {
       const s = i / 255;
       const back = linearToSrgb(srgbToLinear(s));
       expect(Math.abs(back - s)).toBeLessThan(1e-6);
+      expect(Math.abs(srgbToLinearByte(i) - srgbToLinear(s))).toBeLessThan(1e-7);
     }
+    expect(srgbToLinearByte(Number.NaN)).toBe(0);
+    expect(srgbToLinearByte(-10)).toBe(0);
+    expect(srgbToLinearByte(300)).toBe(1);
   });
 
   it("round-trips sRGB <-> OKLab accurately for primaries, grays, and random samples", () => {
@@ -119,6 +124,11 @@ describe("colorSpace", () => {
     expect(shortestAngularDelta(180, 0)).toBe(180);
     expect(shortestAngularDelta(90, 90)).toBe(0);
     expect(shortestAngularDelta(30, 55)).toBe(25);
+    expect(shortestAngularDelta(NaN, 55)).toBe(0);
+    expect(shortestAngularDelta(30, Infinity)).toBe(0);
+    expect(shortestAngularDelta(-Infinity, NaN)).toBe(0);
+    expect(srgbToLinear(NaN)).toBe(0);
+    expect(linearToSrgb(NaN)).toBe(0);
   });
 
   it("formats hex strings accurately", () => {

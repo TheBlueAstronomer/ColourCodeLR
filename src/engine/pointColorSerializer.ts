@@ -61,17 +61,17 @@ export const POINT_COLOR_SPEC: PointColorSpecConfig = {
   hueShiftScaleDeg: 35,
   rangeKnots: [
     0.0, // 6:  HueRangeLowerNone
-    0.0, // 7:  HueRangeLowerFull
-    0.5, // 8:  HueRangeUpperFull
-    0.0, // 9:  HueRangeUpperNone
+    0.33, // 7:  HueRangeLowerFull
+    0.67, // 8:  HueRangeUpperFull
+    1.0, // 9:  HueRangeUpperNone
     0.0, // 10: SatRangeLowerNone
     0.0, // 11: SatRangeLowerFull
     1.0, // 12: SatRangeUpperFull
-    0.0, // 13: SatRangeUpperNone
+    1.0, // 13: SatRangeUpperNone
     0.0, // 14: LumRangeLowerNone
     0.0, // 15: LumRangeLowerFull
     1.0, // 16: LumRangeUpperFull
-    0.0, // 17: LumRangeUpperNone
+    1.0, // 17: LumRangeUpperNone
   ],
   defaultVariance: 0.0,
   defaultRangeAmount: 0.5,
@@ -82,6 +82,7 @@ export const POINT_COLOR_SPEC: PointColorSpecConfig = {
 export const DEFAULT_POINT_COLOR_SPEC = POINT_COLOR_SPEC;
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   if (value <= min) return min;
   if (value >= max) return max;
   return value;
@@ -281,10 +282,10 @@ export function serializeSwatchToPointColorTable(
     LumScale: roundTo(lumScale, p),
     RangeAmount: roundTo(rangeAmount, p),
     HueRange: {
-      LowerNone: 0,
-      LowerFull: 0.33,
-      UpperFull: 0.67,
-      UpperNone: 1,
+      LowerNone: spec.rangeKnots[0],
+      LowerFull: spec.rangeKnots[1],
+      UpperFull: spec.rangeKnots[2],
+      UpperNone: spec.rangeKnots[3],
     },
     SatRange: buildCenteredRange(srcSat, 0.18, 0.05, 0.95, p),
     LumRange: buildCenteredRange(srcLum, 0.18, 0.1, 0.9, p),

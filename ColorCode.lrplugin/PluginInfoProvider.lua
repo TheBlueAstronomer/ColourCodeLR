@@ -5,26 +5,10 @@ local LrPathUtils = import 'LrPathUtils'
 local LrPrefs = import 'LrPrefs'
 local LrView = import 'LrView'
 
+local PluginUtils = require 'PluginUtils'
+
 local prefs = LrPrefs.prefsForPlugin()
-
-local function trim(s)
-    if type(s) ~= "string" then
-        return ""
-    end
-    return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
-end
-
-local function normalizePath(p)
-    local cleaned = trim(p)
-    if #cleaned >= 2 then
-        local first = string.sub(cleaned, 1, 1)
-        local last = string.sub(cleaned, -1)
-        if (first == '"' and last == '"') or (first == "'" and last == "'") then
-            cleaned = trim(string.sub(cleaned, 2, -2))
-        end
-    end
-    return cleaned
-end
+local normalizePath = PluginUtils.normalizePath
 
 local function computeExeStatus(path)
     local normalized = normalizePath(path)

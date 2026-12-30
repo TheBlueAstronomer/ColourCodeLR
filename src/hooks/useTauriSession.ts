@@ -53,6 +53,7 @@ export function useTauriSession(): UseTauriSessionResult {
         if (cancelled) return;
 
         setSession(args);
+        let existingStateWarning: string | null = null;
         if (args.mode === "lightroom" && args.inputPath) {
           setInputImageUrl(convertFileSrc(args.inputPath));
           setBatchItems([]);
@@ -61,8 +62,13 @@ export function useTauriSession(): UseTauriSessionResult {
             try {
               const ex = await invoke<ExistingGradeState | null>("read_existing_state");
               if (!cancelled) setExistingState(ex ?? null);
-            } catch {
-              if (!cancelled) setExistingState(null);
+            } catch (err) {
+              console.warn("Failed to read existing Lightroom state:", err);
+              if (!cancelled) {
+                setExistingState(null);
+                existingStateWarning =
+                  "Could not read existing Lightroom grade state; defaults will be used.";
+              }
             }
           } else {
             setExistingState(null);
@@ -85,7 +91,7 @@ export function useTauriSession(): UseTauriSessionResult {
           setBatchAssetUrls({});
           setExistingState(null);
         }
-        setSessionError(null);
+        setSessionError(existingStateWarning);
       } catch (err) {
         if (cancelled) return;
         const message =

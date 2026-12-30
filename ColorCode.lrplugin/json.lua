@@ -203,12 +203,18 @@ local function codepoint_to_utf8(n)
     error(string.format("invalid unicode codepoint '%x'", n))
 end
 
-local function parse_unicode_escape(s)
+local function parse_unicode_escape(s, str, idx)
     local n1 = tonumber(string.sub(s, 3, 6), 16)
     local n2 = tonumber(string.sub(s, 9, 12), 16)
     if n2 then
         -- Surrogate pair
+        if n1 < 0xd800 or n1 > 0xdbff or n2 < 0xdc00 or n2 > 0xdfff then
+            decode_error(str, idx, string.format("invalid unicode surrogate pair '\\u%04x\\u%04x' in string", n1, n2))
+        end
         return codepoint_to_utf8((n1 - 0xd800) * 0x400 + (n2 - 0xdc00) + 0x10000)
+    end
+    if n1 >= 0xd800 and n1 <= 0xdfff then
+        decode_error(str, idx, string.format("lone unicode surrogate '\\u%04x' in string", n1))
     end
     return codepoint_to_utf8(n1)
 end
@@ -241,7 +247,7 @@ local function parse_string(str, i)
                     decode_error(str, j - 1, "invalid unicode escape in string")
                 end
                 res_len = res_len + 1
-                res[res_len] = parse_unicode_escape("\\u" .. hex)
+                res[res_len] = parse_unicode_escape("\\u" .. hex, str, j - 1)
                 j = j + #hex
             else
                 if not escape_chars[c] then

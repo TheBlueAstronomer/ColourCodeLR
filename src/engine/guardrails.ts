@@ -22,6 +22,7 @@ const DEFAULT_RANGE_AMOUNT = 0.5;
 const FULL_NARROW_DIST_DEG = 10;
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   if (value <= min) return min;
   if (value >= max) return max;
   return value;

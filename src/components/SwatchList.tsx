@@ -283,8 +283,18 @@ export function SwatchList({
   const addPopoverWrapRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const prevPickingTargetIdRef = useRef<string | null>(pickingTargetId);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const isReferenceMode = plannerMode === "reference";
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isPickingColor) {
@@ -376,12 +386,22 @@ export function SwatchList({
   };
 
   const handleCopySuggested = (id: string, hex: string) => {
-    void navigator.clipboard?.writeText(hex).then(() => {
-      setCopiedId(id);
-      window.setTimeout(() => {
-        setCopiedId((cur) => (cur === id ? null : cur));
-      }, 1200);
-    });
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(hex)
+      .then(() => {
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        setCopiedId(id);
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopiedId((cur) => (cur === id ? null : cur));
+        }, 1200);
+      })
+      .catch(() => {
+        // Clipboard unavailable or permission denied — ignore silently
+      });
   };
 
   const handleManualAdd = () => {

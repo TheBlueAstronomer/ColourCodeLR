@@ -25,6 +25,22 @@ function generateCompactUuid(): string {
   return out;
 }
 
+/** Strict XML NCName local-part pattern (no colon/spaces/quotes) for `crs:<key>` attributes. */
+const XML_ATTR_NAME_RE = /^[A-Za-z_][A-Za-z0-9._-]*$/;
+
+function appendNumericCrsAttrs(
+  target: string[],
+  record: Record<string, unknown> | undefined
+): void {
+  if (!record) return;
+  for (const [key, value] of Object.entries(record)) {
+    if (!XML_ATTR_NAME_RE.test(key)) continue;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      target.push(`    crs:${key}="${Math.round(value)}"`);
+    }
+  }
+}
+
 /**
  * Produce a well-formed Lightroom Classic / ACR `.xmp` preset document
  * encoding `crs:PointColors` or `crs:HueAdjustment*` Color Mixer attributes.
@@ -34,47 +50,33 @@ export function generateXmpPreset(
   presetName?: string
 ): string {
   const label = HARMONY_LABELS[payload.harmony] ?? payload.harmony;
-  const pct = Math.round(payload.strength * 100);
+  const safeStrength = Number.isFinite(payload.strength)
+    ? Math.max(0, Math.min(1, payload.strength))
+    : 0;
+  const pct = Math.round(safeStrength * 100);
   const name = escapeXml(
     presetName?.trim() || `ColorCode - ${label} (${pct}%)`
   );
   const uuid = generateCompactUuid();
 
-  const isMixer =
-    payload.applyTarget === "color_mixer" && payload.colorMixer !== undefined;
+  const isMixerTarget = payload.applyTarget === "color_mixer";
   const mixerAttrs: string[] = [];
-  if (isMixer && payload.colorMixer) {
-    for (const [key, value] of Object.entries(payload.colorMixer)) {
-      if (typeof value === "number" && Number.isFinite(value)) {
-        mixerAttrs.push(
-          `    crs:${escapeXml(key)}="${Math.round(value)}"`
-        );
-      }
+  if (isMixerTarget && payload.colorMixer) {
+    appendNumericCrsAttrs(mixerAttrs, payload.colorMixer as Record<string, unknown>);
+  }
+  appendNumericCrsAttrs(mixerAttrs, payload.colorGrading as Record<string, unknown>);
+
+  let pointColorsBlock = "";
+  if (!isMixerTarget) {
+    if (payload.pointColors.length > 0) {
+      const itemsXml = payload.pointColors
+        .map((entry) => `     <rdf:li>${escapeXml(entry)}</rdf:li>`)
+        .join("\n");
+      pointColorsBlock = `   <crs:PointColors>\n    <rdf:Seq>\n${itemsXml}\n    </rdf:Seq>\n   </crs:PointColors>`;
+    } else {
+      pointColorsBlock = `   <crs:PointColors>\n    <rdf:Seq/>\n   </crs:PointColors>`;
     }
   }
-  if (payload.colorGrading) {
-    for (const [key, value] of Object.entries(payload.colorGrading)) {
-      if (typeof value === "number" && Number.isFinite(value)) {
-        mixerAttrs.push(
-          `    crs:${escapeXml(key)}="${Math.round(value)}"`
-        );
-      }
-    }
-  }
-
-  const itemsXml =
-    !isMixer && payload.pointColors.length > 0
-      ? payload.pointColors
-          .map((entry) => `     <rdf:li>${escapeXml(entry)}</rdf:li>`)
-          .join("\n")
-      : "";
-
-  const pointColorsBlock =
-    !isMixer && payload.pointColors.length > 0
-      ? `   <crs:PointColors>\n    <rdf:Seq>\n${itemsXml}\n    </rdf:Seq>\n   </crs:PointColors>`
-      : isMixer
-        ? ""
-        : `   <crs:PointColors>\n    <rdf:Seq/>\n   </crs:PointColors>`;
 
   const lines = [
     `<?xml version="1.0" encoding="UTF-8"?>`,

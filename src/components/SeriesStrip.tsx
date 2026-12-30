@@ -219,7 +219,7 @@ export function SeriesStrip({
       {/* Collapsible horizontal filmstrip (~68px body -> ~96px total with 28px header) */}
       {!collapsed && (
         <div
-          role="listbox"
+          role={visibleFrames.length > 0 ? "list" : undefined}
           aria-label="Series frames"
           onWheel={handleStripWheel}
           className="flex h-[68px] items-center gap-1.5 overflow-x-auto overflow-y-hidden px-2.5 py-1.5"
@@ -244,50 +244,48 @@ export function SeriesStrip({
               const hueDots = frame.swatches
                 .filter((s) => !s.muted)
                 .slice(0, 4);
+              const frameTitle = buildFrameTitle(frame);
 
               return (
                 <div
                   key={frame.id}
-                  role="option"
-                  tabIndex={0}
-                  aria-selected={isActive}
-                  title={buildFrameTitle(frame)}
-                  onClick={() => onSelectFrame(frame.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSelectFrame(frame.id);
-                    }
-                  }}
-                  className={`group relative h-[56px] w-[92px] shrink-0 cursor-pointer overflow-hidden rounded-[6px] bg-[#111111] transition-all duration-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
+                  role="listitem"
+                  title={frameTitle}
+                  className={`group relative h-[56px] w-[92px] shrink-0 overflow-hidden rounded-[6px] bg-[#111111] transition-all duration-100 ${
                     isActive
                       ? "ring-1 ring-[#f0f0f0] shadow-[0_0_0_1px_rgba(0,0,0,0.65),0_2px_10px_rgba(0,0,0,0.5)]"
                       : "ring-1 ring-white/[0.1] hover:ring-white/[0.32]"
                   }`}
                 >
-                  {/* Thumbnail image */}
-                  {frame.thumbUrl ? (
-                    <img
-                      src={frame.thumbUrl}
-                      alt={frame.label}
-                      draggable={false}
-                      className={`h-full w-full object-cover transition-opacity duration-150 ${
-                        frame.includedForApply ? "opacity-100" : "opacity-40"
-                      }`}
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-[#222222] text-[9px] text-[#666666]">
-                      No preview
-                    </div>
-                  )}
+                  {/* Primary frame selection button (sibling to overlay action buttons) */}
+                  <button
+                    type="button"
+                    aria-label={frameTitle}
+                    aria-current={isActive ? "true" : undefined}
+                    onClick={() => onSelectFrame(frame.id)}
+                    className="absolute inset-0 h-full w-full cursor-pointer overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/80"
+                  >
+                    {/* Thumbnail image */}
+                    {frame.thumbUrl ? (
+                      <img
+                        src={frame.thumbUrl}
+                        alt={frame.label}
+                        draggable={false}
+                        className={`h-full w-full object-cover transition-opacity duration-150 ${
+                          frame.includedForApply ? "opacity-100" : "opacity-40"
+                        }`}
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-[#222222] text-[9px] text-[#666666]">
+                        No preview
+                      </div>
+                    )}
+                  </button>
 
                   {/* Top-left Hero star badge / button */}
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSetHero(frame.id);
-                    }}
+                    onClick={() => onSetHero(frame.id)}
                     aria-label={
                       frame.isHero
                         ? `${frame.label} is hero frame`
@@ -299,7 +297,7 @@ export function SeriesStrip({
                         ? "Hero frame (palette locked)"
                         : "Set as Hero & lock palette"
                     }
-                    className={`absolute top-1 left-1 flex h-[15px] w-[15px] items-center justify-center rounded-[4px] transition-all duration-100 active:scale-90 ${
+                    className={`absolute top-1 left-1 z-10 flex h-[15px] w-[15px] items-center justify-center rounded-[4px] transition-all duration-100 active:scale-90 ${
                       frame.isHero
                         ? "bg-[#f0f0f0] text-[#141414] shadow-[0_1px_3px_rgba(0,0,0,0.55)]"
                         : "bg-[#141414]/65 text-[#b5b5b5] opacity-0 backdrop-blur-[2px] hover:bg-[#141414]/90 hover:text-[#f5f5f5] group-hover:opacity-100 focus-visible:opacity-100"
@@ -316,13 +314,10 @@ export function SeriesStrip({
                   {onRemoveFrame && !isBatchMode && (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveFrame(frame.id);
-                      }}
+                      onClick={() => onRemoveFrame(frame.id)}
                       aria-label={`Remove ${frame.label} from series`}
                       title="Remove from series"
-                      className="absolute top-1 left-1/2 flex h-[14px] w-[14px] -translate-x-1/2 items-center justify-center rounded-full bg-[#141414]/78 text-[#b5b5b5] opacity-0 transition-opacity duration-100 hover:bg-[#141414] hover:text-[#f5f5f5] group-hover:opacity-100 focus-visible:opacity-100"
+                      className="absolute top-1 left-1/2 z-10 flex h-[14px] w-[14px] -translate-x-1/2 items-center justify-center rounded-full bg-[#141414]/78 text-[#b5b5b5] opacity-0 transition-opacity duration-100 hover:bg-[#141414] hover:text-[#f5f5f5] group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <X className="h-2.5 w-2.5" strokeWidth={2.2} />
                     </button>
@@ -331,10 +326,7 @@ export function SeriesStrip({
                   {/* Top-right include/exclude batch toggle */}
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleInclude(frame.id);
-                    }}
+                    onClick={() => onToggleInclude(frame.id)}
                     aria-label={
                       frame.includedForApply
                         ? `Exclude ${frame.label} from batch apply`
@@ -346,7 +338,7 @@ export function SeriesStrip({
                         ? "Included in apply (click to skip)"
                         : "Skipped in apply (click to include)"
                     }
-                    className={`absolute top-1 right-1 flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border transition-colors duration-100 active:scale-90 ${
+                    className={`absolute top-1 right-1 z-10 flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border transition-colors duration-100 active:scale-90 ${
                       frame.includedForApply
                         ? "border-white/70 bg-[#e5e5e5] text-[#141414] shadow-[0_1px_3px_rgba(0,0,0,0.45)]"
                         : "border-white/45 bg-[#141414]/72 text-transparent hover:border-white/80"

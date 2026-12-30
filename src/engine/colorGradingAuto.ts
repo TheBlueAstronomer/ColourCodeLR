@@ -58,6 +58,19 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function isOklabInSrgbGamut(L: number, a: number, b: number): boolean {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+  return lr >= 0 && lr <= 1 && lg >= 0 && lg <= 1 && lb >= 0 && lb <= 1;
+}
+
 /**
  * Convert a residual OKLab `(a, b)` tint vector at zone lightness `L` into
  * Lightroom Classic's Color Grading wheel hue (`0..359°`) and saturation (`0..100`).
@@ -73,10 +86,27 @@ function oklabCastToZoneSpec(
     return { hue: 0, sat: 0 };
   }
 
-  // Amplify cast onto a mid-visible gamut point so sRGB HSL hue matches LR's wheel visually
-  const gain = 0.14 / Math.max(chroma, 1e-5);
+  // Binary-search chroma inside the sRGB gamut along the OKLab hue ray so
+  // extreme casts do not rotate hue via hard RGB channel clamping.
   const refL = clamp(zoneL, 0.35, 0.72);
-  const [r, g, b] = oklabToRgb(refL, meanA * gain, meanB * gain);
+  const dirA = meanA / chroma;
+  const dirB = meanB / chroma;
+  const targetChroma = 0.14;
+  let lo = 0;
+  let hi = targetChroma;
+  if (isOklabInSrgbGamut(refL, dirA * hi, dirB * hi)) {
+    lo = hi;
+  } else {
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (isOklabInSrgbGamut(refL, dirA * mid, dirB * mid)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+  }
+  const [r, g, b] = oklabToRgb(refL, dirA * lo, dirB * lo);
   const [hue] = rgbToHsl(r, g, b);
   const sat = Math.round(clamp(chroma * CHROMA_TO_LR_SAT_SCALE, 0, maxSat));
   return {
@@ -277,12 +307,13 @@ export function buildHarmonyColorGrading(
         sat: warmMissing.length > 0 ? 14 : 9,
       };
       blending = 55;
-      balance =
-        coolMissing.length > 0 && warmMissing.length === 0
-          ? -15
-          : warmMissing.length > 0 && coolMissing.length === 0
-            ? 15
-            : 0;
+      if (coolMissing.length > 0 && warmMissing.length === 0) {
+        balance = -15;
+      } else if (warmMissing.length > 0 && coolMissing.length === 0) {
+        balance = 15;
+      } else {
+        balance = 0;
+      }
       break;
     }
     case "triadic": {

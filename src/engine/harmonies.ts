@@ -34,6 +34,7 @@ import {
   applyGuardrailsToShift,
   applySkinShield,
 } from "./guardrails";
+import { POINT_COLOR_SPEC } from "./pointColorSerializer";
 import { fromRybHue, toRybHue } from "./rybWheel";
 
 /** Tie-break ordering keeping original 5 harmonies untouched; monochromatic appended safely. */
@@ -163,11 +164,14 @@ export function resolveHarmonies(
     const offsets = HARMONY_TEMPLATES[type];
 
     // Candidate rotations in the active wheel space
-    const candidates: number[] = hasRotationOverride
-      ? [normalizeHue(rotationOverride!)]
-      : primaryPin
-        ? offsets.map((offset) => normalizeHue(getHue(primaryPin!) - offset))
-        : Array.from({ length: 360 }, (_, deg) => deg);
+    let candidates: number[];
+    if (hasRotationOverride) {
+      candidates = [normalizeHue(rotationOverride!)];
+    } else if (primaryPin) {
+      candidates = offsets.map((offset) => normalizeHue(getHue(primaryPin!) - offset));
+    } else {
+      candidates = Array.from({ length: 360 }, (_, deg) => deg);
+    }
 
     let bestTheta = candidates[0] ?? 0;
     let bestScore = Infinity;
@@ -496,9 +500,14 @@ function buildSwatchShiftSteps(
   collisions: HueCollision[],
   mergePairs: LrMergePair[] | undefined,
   bleedPairs: BleedRiskPair[] | undefined,
-  preferColorMixer: boolean
+  preferColorMixer: boolean,
+  pointColorHueScaleDeg = POINT_COLOR_SPEC.hueShiftScaleDeg
 ): RecipeStep[] {
   const s = clampUnit(strength);
+  const hueScale =
+    Number.isFinite(pointColorHueScaleDeg) && pointColorHueScaleDeg > 0
+      ? pointColorHueScaleDeg
+      : POINT_COLOR_SPEC.hueShiftScaleDeg;
   const shiftById = new Map<string, SwatchShift>();
   for (const sh of shifts) {
     shiftById.set(sh.swatchId, sh);
@@ -564,7 +573,7 @@ function buildSwatchShiftSteps(
     const parts: string[] = [];
     if (hasHue) {
       const targetName = getHueName(normalizeHue(sw.stdHue + effHue));
-      const lrHue = Math.max(-100, Math.min(100, Math.round((effHue / 60) * 100)));
+      const lrHue = Math.max(-100, Math.min(100, Math.round((effHue / hueScale) * 100)));
       parts.push(
         `shift ${formatSigned(effHue, "°")} toward ${targetName} (Hue Shift ${formatSigned(lrHue)})`
       );
@@ -640,7 +649,8 @@ export function buildLightroomRecipe(
   collisions: HueCollision[],
   toneSamples?: ToneSample[],
   mergePairs?: LrMergePair[],
-  bleedPairs?: BleedRiskPair[]
+  bleedPairs?: BleedRiskPair[],
+  pointColorHueScaleDeg = POINT_COLOR_SPEC.hueShiftScaleDeg
 ): RecipeStep[] {
   const steps = buildSwatchShiftSteps(
     swatches,
@@ -649,7 +659,8 @@ export function buildLightroomRecipe(
     collisions,
     mergePairs,
     bleedPairs,
-    true
+    true,
+    pointColorHueScaleDeg
   );
 
   if (harmony.missingAnchors && harmony.missingAnchors.length > 0) {
@@ -692,7 +703,8 @@ export function buildReferenceRecipe(
   strength: number,
   collisions: HueCollision[],
   mergePairs?: LrMergePair[],
-  bleedPairs?: BleedRiskPair[]
+  bleedPairs?: BleedRiskPair[],
+  pointColorHueScaleDeg = POINT_COLOR_SPEC.hueShiftScaleDeg
 ): RecipeStep[] {
   const steps = buildSwatchShiftSteps(
     swatches,
@@ -701,7 +713,8 @@ export function buildReferenceRecipe(
     collisions,
     mergePairs,
     bleedPairs,
-    false
+    false,
+    pointColorHueScaleDeg
   );
 
   if (matchResult.missingRefHues.length > 0) {

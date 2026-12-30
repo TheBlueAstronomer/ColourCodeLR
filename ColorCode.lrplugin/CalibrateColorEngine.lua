@@ -14,11 +14,13 @@ local LrPathUtils = import 'LrPathUtils'
 local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
 
+local PluginUtils = require 'PluginUtils'
+
 local logger = LrLogger('ColorCode')
 logger:enable("logfile")
 
-local BANDS = { "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta" }
-local MIXER_PREFIXES = { "HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment" }
+local BANDS = PluginUtils.COLOR_MIXER_BANDS
+local MIXER_PREFIXES = PluginUtils.COLOR_MIXER_PREFIXES
 
 local function getOutputDir()
     local pluginDir = _PLUGIN.path
@@ -45,6 +47,46 @@ local function cloneTable(t)
         copy[k] = cloneTable(v)
     end
     return copy
+end
+
+local function isFiniteNumber(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function hasHueScale0to6(pointColors)
+    if type(pointColors) ~= "table" then
+        return false
+    end
+    for i = 1, #pointColors do
+        local item = pointColors[i]
+        if type(item) == "table" and isFiniteNumber(item.SrcHue) and item.SrcHue > 1 then
+            return true
+        end
+    end
+    return false
+end
+
+local function normalizeCommittedHue(srcHue, usesScale0to6)
+    if usesScale0to6 or srcHue > 1 then
+        return srcHue / 6
+    end
+    return srcHue
+end
+
+local function normalizePointColorsForApplySettings(pointColors, usesScale0to6)
+    if type(pointColors) ~= "table" then
+        return {}
+    end
+    local out = {}
+    for i = 1, #pointColors do
+        -- cloneTable preserves HueRange, SatRange, and LumRange when present.
+        local item = cloneTable(pointColors[i])
+        if type(item) == "table" and isFiniteNumber(item.SrcHue) then
+            item.SrcHue = normalizeCommittedHue(item.SrcHue, usesScale0to6)
+        end
+        out[i] = item
+    end
+    return out
 end
 
 local function exportRender(photo, outDir, baseName)
@@ -96,9 +138,13 @@ local function clearPointColors(catalog, photo, useDevController)
     end
     local current = photo:getDevelopSettings().PointColors
     if type(current) == "table" and #current > 0 then
-        catalog:withWriteAccessDo("ColorCode Cal: Clear PC", function()
+        local writeStatus = catalog:withWriteAccessDo("ColorCode Cal: Clear PC", function()
             photo:applyDevelopSettings({ PointColors = {} })
         end, { timeout = 15 })
+        if writeStatus ~= "executed" then
+            logger:error("withWriteAccessDo (ColorCode Cal: Clear PC) returned status: " .. tostring(writeStatus))
+            error("Failed to clear Point Colors (catalog write status: " .. tostring(writeStatus) .. ")")
+        end
         LrTasks.sleep(0.05)
     end
 end
@@ -113,9 +159,13 @@ local function applyCalibrationCase(catalog, photo, caseDef, useDevController)
 
     clearPointColors(catalog, photo, useDevController)
 
-    catalog:withWriteAccessDo("ColorCode Calibration: " .. caseDef.name, function()
+    local mixerStatus = catalog:withWriteAccessDo("ColorCode Calibration: " .. caseDef.name, function()
         photo:applyDevelopSettings(baseMixer)
     end, { timeout = 15 })
+    if mixerStatus ~= "executed" then
+        logger:error("withWriteAccessDo (ColorCode Calibration: " .. caseDef.name .. ") returned status: " .. tostring(mixerStatus))
+        error("Failed to apply calibration settings for " .. caseDef.name .. " (catalog write status: " .. tostring(mixerStatus) .. ")")
+    end
 
     if caseDef.pointColor then
         if useDevController then
@@ -140,9 +190,13 @@ local function applyCalibrationCase(catalog, photo, caseDef, useDevController)
                 logger:warn(string.format("PC %s: addPointColorSwatch ok=%s count=%d err=%s", caseDef.name, tostring(dcOk), count, tostring(dcErr)))
             end
         else
-            catalog:withWriteAccessDo("ColorCode Cal PC fallback: " .. caseDef.name, function()
+            local pcStatus = catalog:withWriteAccessDo("ColorCode Cal PC fallback: " .. caseDef.name, function()
                 photo:applyDevelopSettings({ PointColors = { caseDef.pointColor } })
             end, { timeout = 15 })
+            if pcStatus ~= "executed" then
+                logger:error("withWriteAccessDo (ColorCode Cal PC fallback: " .. caseDef.name .. ") returned status: " .. tostring(pcStatus))
+                error("Failed to apply Point Color fallback for " .. caseDef.name .. " (catalog write status: " .. tostring(pcStatus) .. ")")
+            end
             LrTasks.sleep(0.10)
         end
     else
@@ -224,7 +278,26 @@ LrTasks.startAsyncTask(function()
     end
 
     local outDir = getOutputDir()
-    LrFileUtils.createAllDirectories(outDir)
+    local okDir, createdOrErr = LrTasks.pcall(LrFileUtils.createAllDirectories, outDir)
+    if not okDir then
+        logger:error("Failed to create output directory '" .. tostring(outDir) .. "': " .. tostring(createdOrErr))
+        LrDialogs.message(
+            "ColorCode Calibrate Error",
+            "Could not create output directory:\n" .. tostring(outDir) .. "\n\nDetails: " .. tostring(createdOrErr),
+            "warning"
+        )
+        return
+    end
+    -- LrFileUtils.createAllDirectories returns false when the directory already exists.
+    if not createdOrErr and LrFileUtils.exists(outDir) ~= "directory" then
+        logger:error("Failed to create output directory '" .. tostring(outDir) .. "': createAllDirectories returned " .. tostring(createdOrErr))
+        LrDialogs.message(
+            "ColorCode Calibrate Error",
+            "Could not create output directory:\n" .. tostring(outDir) .. "\n\nCheck folder permissions and try again.",
+            "warning"
+        )
+        return
+    end
 
     -- Ensure Develop module is active so LrDevelopController.addPointColorSwatch matches live apply
     if LrApplicationView.getCurrentModuleName() ~= "develop" then
@@ -241,6 +314,7 @@ LrTasks.startAsyncTask(function()
         end
     end
     local origPc = cloneTable(originalDev.PointColors or {})
+    local origPcScale0to6 = hasHueScale0to6(origPc)
 
     local useDevController = (LrApplicationView.getCurrentModuleName() == "develop")
         and (type(LrDevelopController) == "table")
@@ -275,12 +349,17 @@ LrTasks.startAsyncTask(function()
     -- Always restore original settings even if canceled or an error occurs
     local okRestore, restoreErr = LrTasks.pcall(function()
         clearPointColors(catalog, photo, useDevController)
-        catalog:withWriteAccessDo("ColorCode Calibration: Restore Settings", function()
+        local restorePc = normalizePointColorsForApplySettings(origPc, origPcScale0to6)
+        local restoreStatus = catalog:withWriteAccessDo("ColorCode Calibration: Restore Settings", function()
             photo:applyDevelopSettings(savedRestore)
-            if #origPc > 0 then
-                photo:applyDevelopSettings({ PointColors = origPc })
+            if #restorePc > 0 then
+                photo:applyDevelopSettings({ PointColors = restorePc })
             end
         end, { timeout = 15 })
+        if restoreStatus ~= "executed" then
+            logger:error("withWriteAccessDo (ColorCode Calibration: Restore Settings) returned status: " .. tostring(restoreStatus))
+            error("Failed to restore original settings (catalog write status: " .. tostring(restoreStatus) .. ")")
+        end
     end)
     if not okRestore then
         logger:warn("Failed to restore original settings: " .. tostring(restoreErr))
@@ -290,18 +369,26 @@ LrTasks.startAsyncTask(function()
 
     if not okAll then
         logger:error("Calibration aborted: " .. tostring(runErr))
-        LrDialogs.message("ColorCode Calibrate Error", "Calibration stopped early:\n" .. tostring(runErr), "warning")
+        local errMsg = "Calibration stopped early:\n" .. tostring(runErr)
+        if not okRestore then
+            errMsg = errMsg .. "\n\nWarning: Could not restore original develop settings:\n" .. tostring(restoreErr)
+        end
+        LrDialogs.message("ColorCode Calibrate Error", errMsg, "warning")
         return
     end
 
+    local restoreSummary = okRestore
+        and "Original develop settings restored."
+        or ("WARNING: Failed to restore original develop settings:\n" .. tostring(restoreErr))
     local msg = string.format(
-        "Exported %d / %d calibration TIFFs to:\n%s\n\nOriginal develop settings restored.",
+        "Exported %d / %d calibration TIFFs to:\n%s\n\n%s",
         exported,
         #cases,
-        outDir
+        outDir,
+        restoreSummary
     )
     if #failures > 0 then
         msg = msg .. "\n\nFailures:\n" .. table.concat(failures, "\n")
     end
-    LrDialogs.message("ColorCode Calibration Complete", msg, #failures > 0 and "warning" or "info")
+    LrDialogs.message("ColorCode Calibration Complete", msg, (#failures > 0 or not okRestore) and "warning" or "info")
 end)

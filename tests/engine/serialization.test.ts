@@ -66,9 +66,14 @@ describe("pointColorSerializer & xmpExporter", () => {
 
     expect(Number(parts[0])).toBeCloseTo(30 / 360, 5);
     expect(Number(parts[3])).toBeCloseTo((8 * 0.75) / 35, 5);
-    expect(parts[8]).toBe("0.500000");
+    expect(parts[6]).toBe("0.000000");
+    expect(parts[7]).toBe("0.330000");
+    expect(parts[8]).toBe("0.670000");
+    expect(parts[9]).toBe("1.000000");
     expect(parts[12]).toBe("1.000000");
+    expect(parts[13]).toBe("1.000000");
     expect(parts[16]).toBe("1.000000");
+    expect(parts[17]).toBe("1.000000");
     expect(parts[18]).toBe("0.000000");
   });
 
@@ -318,5 +323,37 @@ describe("pointColorSerializer & xmpExporter", () => {
     expect(shieldedBatch.items[0].pointColorTables[0].RangeAmount).toBeLessThan(0.5);
     expect(shieldedBatch.items[0].pointColorTables[0].RangeAmount).toBeGreaterThanOrEqual(0.25);
     expect(shieldedBatch.items[0].pointColorTables[1].RangeAmount).toBe(0.5);
+  });
+
+  it("hardens XMP export against invalid attr keys, non-finite strength, and empty mixer targets", () => {
+    const xmp = generateXmpPreset({
+      version: 1,
+      applied: true,
+      applyMode: "append",
+      applyTarget: "color_mixer",
+      harmony: "complementary",
+      strength: Number.NaN,
+      pointColors: [],
+      colorMixer: {
+        HueAdjustmentBlue: 12,
+        ...({ 'bad key="1"': 99, "bad:colon": 5 } as Record<string, number>),
+      },
+    });
+    expect(xmp).toContain(`(0%)`);
+    expect(xmp).toContain(`crs:HueAdjustmentBlue="12"`);
+    expect(xmp).not.toContain(`bad key`);
+    expect(xmp).not.toContain(`bad:colon`);
+    expect(xmp).not.toContain(`<crs:PointColors>`);
+
+    const emptyMixerXmp = generateXmpPreset({
+      version: 1,
+      applied: true,
+      applyMode: "append",
+      applyTarget: "color_mixer",
+      harmony: "complementary",
+      strength: 0.5,
+      pointColors: [],
+    });
+    expect(emptyMixerXmp).not.toContain(`<crs:PointColors>`);
   });
 });

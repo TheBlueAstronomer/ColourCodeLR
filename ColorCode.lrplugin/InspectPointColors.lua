@@ -10,12 +10,12 @@ local LrLogger = import 'LrLogger'
 local LrPathUtils = import 'LrPathUtils'
 local LrTasks = import 'LrTasks'
 
+local PluginUtils = require 'PluginUtils'
+
 local logger = LrLogger('ColorCodeInspect')
 logger:enable('logfile')
 
-local function trim(s)
-    return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
-end
+local trim = PluginUtils.trim
 
 local function splitCsv(str)
     local tokens = {}

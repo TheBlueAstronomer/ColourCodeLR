@@ -257,6 +257,7 @@ export default function App() {
     HTMLImageElement | HTMLCanvasElement | null
   >(null);
   const [imageLoadError, setImageLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const imageBufferRef = useRef<ImageBufferData | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -767,6 +768,7 @@ export default function App() {
 
       const img = new Image();
       img.onload = () => {
+        if (objectUrlRef.current !== url) return;
         try {
           const buffer = extractImageDataForAnalysis(img, 256);
           imageBufferRef.current = buffer;
@@ -778,17 +780,26 @@ export default function App() {
             { skinToneProtection: detectedSkin, strength, maxHueShiftDeg }
           );
         } catch (err) {
+          if (objectUrlRef.current !== url) return;
           setImageLoadError(
             err instanceof Error ? err.message : "Cannot analyze photo."
           );
         }
       };
       img.onerror = () => {
+        if (objectUrlRef.current !== url) return;
         setImageLoadError("File format not supported or file is damaged.");
       };
       img.src = url;
     },
-    [analyze, clearSeriesResources, swatchCountK, skinToneProtection, strength, maxHueShiftDeg]
+    [
+      analyze,
+      clearSeriesResources,
+      detectAndApplySkinDefault,
+      swatchCountK,
+      strength,
+      maxHueShiftDeg,
+    ]
   );
 
   // Instant 1-click synthetic sample scene for standalone testing
@@ -1484,6 +1495,7 @@ export default function App() {
 
     const img = new Image();
     img.onload = () => {
+      if (referenceObjectUrlRef.current !== url) return;
       try {
         const buffer = extractImageDataForAnalysis(img, 256);
         const profile = extractReferenceProfile(
@@ -1492,10 +1504,12 @@ export default function App() {
           buffer.height,
           file.name
         );
+        if (referenceObjectUrlRef.current !== url) return;
         setReferenceProfile(profile);
         setMatchReferenceActive(true);
         setPlannerMode("reference");
       } catch (err) {
+        if (referenceObjectUrlRef.current !== url) return;
         setImageLoadError(
           err instanceof Error
             ? err.message
@@ -1504,11 +1518,10 @@ export default function App() {
       }
     };
     img.onerror = () => {
+      if (referenceObjectUrlRef.current !== url) return;
       setImageLoadError("Reference file format not supported or file is damaged.");
-      if (referenceObjectUrlRef.current === url) {
-        URL.revokeObjectURL(url);
-        referenceObjectUrlRef.current = null;
-      }
+      URL.revokeObjectURL(url);
+      referenceObjectUrlRef.current = null;
       setReferenceThumbUrl(null);
       setReferenceProfile(null);
       setMatchReferenceActive(false);
@@ -1590,6 +1603,7 @@ export default function App() {
     resolveWithOptions,
     skinToneProtection,
     strength,
+    maxHueShiftDeg,
     swatchCountK,
     syncActiveFrameEdits,
     wheelMode,
@@ -2246,9 +2260,10 @@ export default function App() {
       session.mode,
       analyze,
       resolveWithOptions,
+      detectAndApplySkinDefault,
       swatchCountK,
-      skinToneProtection,
       strength,
+      maxHueShiftDeg,
       wheelMode,
     ]
   );
@@ -2711,13 +2726,25 @@ export default function App() {
             !isAnalyzing
         );
 
-  const handleApplyLightroom = useCallback(async () => {
-    if (!bridgePayload) return;
-    await finishSession(JSON.stringify(bridgePayload, null, 2));
+  const handleApplyLightroom = useCallback(async (): Promise<boolean> => {
+    if (!bridgePayload) return false;
+    setActionError(null);
+    try {
+      await finishSession(JSON.stringify(bridgePayload, null, 2));
+      return true;
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Cannot apply settings to Lightroom."
+      );
+      return false;
+    }
   }, [bridgePayload, finishSession]);
 
-  const handleApplyBatchAll = useCallback(async () => {
-    if (seriesFrames.length === 0) return;
+  const handleApplyBatchAll = useCallback(async (): Promise<boolean> => {
+    if (seriesFrames.length === 0) return false;
+    setActionError(null);
     setIsExportingSeries(true);
     try {
       const payload = buildBatchOutputPayload(
@@ -2736,6 +2763,14 @@ export default function App() {
         }
       );
       await finishSession(JSON.stringify(payload, null, 2));
+      return true;
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Cannot apply batch settings to Lightroom."
+      );
+      return false;
     } finally {
       setIsExportingSeries(false);
     }
@@ -2751,8 +2786,8 @@ export default function App() {
     finishSession,
   ]);
 
-  const handleApplyBatchOutliers = useCallback(async () => {
-    if (seriesFrames.length === 0) return;
+  const handleApplyBatchOutliers = useCallback(async (): Promise<boolean> => {
+    if (seriesFrames.length === 0) return false;
     const outlierIds = new Set(
       seriesFrames
         .filter(
@@ -2764,17 +2799,11 @@ export default function App() {
         )
         .map((f) => f.id)
     );
-    if (outlierIds.size === 0) return;
+    if (outlierIds.size === 0) return false;
 
+    setActionError(null);
     setIsExportingSeries(true);
     try {
-      const nextBase = seriesBaseFramesRef.current.map((f) => ({
-        ...f,
-        includedForApply: outlierIds.has(f.id),
-      }));
-      seriesBaseFramesRef.current = nextBase;
-      setSeriesBaseFrames(nextBase);
-
       const outlierFrames = seriesFrames.map((f) => ({
         ...f,
         includedForApply: outlierIds.has(f.id),
@@ -2795,6 +2824,14 @@ export default function App() {
         }
       );
       await finishSession(JSON.stringify(payload, null, 2));
+      return true;
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Cannot apply outlier settings to Lightroom."
+      );
+      return false;
     } finally {
       setIsExportingSeries(false);
     }
@@ -2810,8 +2847,17 @@ export default function App() {
     finishSession,
   ]);
 
-  const handleCancelLightroom = useCallback(async () => {
-    await cancelSession();
+  const handleCancelLightroom = useCallback(async (): Promise<boolean> => {
+    setActionError(null);
+    try {
+      await cancelSession();
+      return true;
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Cannot cancel Lightroom session."
+      );
+      return false;
+    }
   }, [cancelSession]);
 
   const handleCopyJson = useCallback(async (): Promise<boolean> => {
@@ -2895,7 +2941,17 @@ export default function App() {
     } finally {
       window.setTimeout(() => setIsExportingSeries(false), 300);
     }
-  }, [seriesFrames, activePalette, selectedHarmonyType, strength, applyMode]);
+  }, [
+    seriesFrames,
+    activePalette,
+    selectedHarmonyType,
+    strength,
+    applyMode,
+    applyTarget,
+    hueCalibration.mixerHueScaleDeg,
+    skinToneProtection,
+    calibratedPointColorSpec,
+  ]);
 
   const handlePeekRefStart = useCallback(() => {
     if (activeReferenceThumbUrl) setIsPeekingReference(true);
@@ -3026,7 +3082,7 @@ export default function App() {
     handleCancelLightroom,
   ]);
 
-  const activeError = workerError ?? sessionError ?? lookError;
+  const activeError = workerError ?? sessionError ?? actionError ?? lookError;
   const modeBadgeLabel =
     session.mode === "batch"
       ? "Batch Bridge"

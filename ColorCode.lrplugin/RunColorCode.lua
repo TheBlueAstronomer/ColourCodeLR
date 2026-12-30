@@ -18,6 +18,10 @@ local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
 
 local json = require 'json'
+local PluginUtils = require 'PluginUtils'
+
+local trim = PluginUtils.trim
+local normalizePath = PluginUtils.normalizePath
 
 local logger = LrLogger('ColorCode')
 logger:enable('logfile')
@@ -41,25 +45,6 @@ local function logError(msg)
     logger:error(tostring(msg))
 end
 
-local function trim(s)
-    if type(s) ~= "string" then
-        return ""
-    end
-    return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
-end
-
-local function normalizePath(p)
-    local cleaned = trim(p)
-    if #cleaned >= 2 then
-        local first = string.sub(cleaned, 1, 1)
-        local last = string.sub(cleaned, -1)
-        if (first == '"' and last == '"') or (first == "'" and last == "'") then
-            cleaned = trim(string.sub(cleaned, 2, -2))
-        end
-    end
-    return cleaned
-end
-
 local function safeDelete(path)
     if not path or path == "" then
         return
@@ -81,11 +66,24 @@ end
 local function writeTextFile(path, content)
     -- Lightroom Classic embeds Lua 5.1 (no LrFileUtils.writeFile); io.open on Windows
     -- uses the ANSI code page and can fail if the temp path has non-ASCII characters.
+    if type(path) ~= "string" or path == "" then
+        return false, "Invalid output file path (empty or non-string)."
+    end
+    if type(content) ~= "string" then
+        return false, "Invalid file content (expected string)."
+    end
     local file, openErr = io.open(path, "wb")
     if not file then
+        if WIN_ENV and string.find(path, "[\128-\255]") then
+            return false, string.format(
+                "Unable to open non-ASCII Windows path '%s' for writing because Lightroom's Lua io.open uses the ANSI code page. Set TEMP/TMP to an ASCII-only folder and retry: %s",
+                path,
+                tostring(openErr or "unknown error")
+            )
+        end
         return false, string.format(
-            "Unable to open '%s' for writing (check temp folder permissions and avoid non-ASCII characters in the temp path): %s",
-            tostring(path),
+            "Unable to open '%s' for writing (check temp folder permissions): %s",
+            path,
             tostring(openErr or "unknown error")
         )
     end
@@ -104,15 +102,46 @@ local function shellQuotePosix(s)
     return "'" .. string.gsub(s, "'", "'\\''") .. "'"
 end
 
+local function shellQuoteWinCmd(s, label)
+    if type(s) ~= "string" or s == "" then
+        return nil, string.format("Invalid %s path (empty or non-string).", label or "argument")
+    end
+    -- Reject embedded double quotes and ASCII control characters (including CR/LF/NUL),
+    -- which can break out of cmd.exe double-quoting or split commands.
+    if string.find(s, '[%c"]') then
+        return nil, string.format("Unsafe quote or control character in %s path.", label or "argument")
+    end
+    -- Double quotes do NOT prevent %VAR% expansion in cmd.exe. Step out of quotes
+    -- as "^%" so cmd.exe skips variable expansion while the target process CRT
+    -- CommandLineToArgvW parser still receives a literal '%' character. Double any
+    -- backslashes immediately before each inserted quote so they do not escape it.
+    local escaped = string.gsub(s, "(\\*)%%", function(slashes)
+        return slashes .. slashes .. '"^%"'
+    end)
+    -- Double trailing backslashes so they do not escape the closing double quote.
+    escaped = string.gsub(escaped, "(\\+)$", function(slashes)
+        return slashes .. slashes
+    end)
+    return '"' .. escaped .. '"', nil
+end
+
 local function buildCommand(exePath, inPath, outPath, existingStatePath)
     if WIN_ENV then
+        local qExe, err = shellQuoteWinCmd(exePath, "executable")
+        if not qExe then return nil, err end
+        local qIn, inErr = shellQuoteWinCmd(inPath, "input")
+        if not qIn then return nil, inErr end
+        local qOut, outErr = shellQuoteWinCmd(outPath, "output")
+        if not qOut then return nil, outErr end
         -- FR-LR-05: Wrap the entire command in outer double quotes so cmd.exe
         -- preserves inner quotes when paths contain spaces.
-        local cmd = '"' .. exePath .. '" --input "' .. inPath .. '" --output "' .. outPath .. '"'
+        local cmd = qExe .. " --input " .. qIn .. " --output " .. qOut
         if existingStatePath and existingStatePath ~= "" then
-            cmd = cmd .. ' --existing-state "' .. existingStatePath .. '"'
+            local qState, stateErr = shellQuoteWinCmd(existingStatePath, "existing-state")
+            if not qState then return nil, stateErr end
+            cmd = cmd .. " --existing-state " .. qState
         end
-        return '"' .. cmd .. '"'
+        return '"' .. cmd .. '"', nil
     end
     local cmd = shellQuotePosix(exePath)
         .. " --input " .. shellQuotePosix(inPath)
@@ -120,16 +149,22 @@ local function buildCommand(exePath, inPath, outPath, existingStatePath)
     if existingStatePath and existingStatePath ~= "" then
         cmd = cmd .. " --existing-state " .. shellQuotePosix(existingStatePath)
     end
-    return cmd
+    return cmd, nil
 end
 
 local function buildBatchCommand(exePath, manifestPath, outPath)
     if WIN_ENV then
-        return '""' .. exePath .. '" --batch-manifest "' .. manifestPath .. '" --output "' .. outPath .. '""'
+        local qExe, err = shellQuoteWinCmd(exePath, "executable")
+        if not qExe then return nil, err end
+        local qManifest, manErr = shellQuoteWinCmd(manifestPath, "manifest")
+        if not qManifest then return nil, manErr end
+        local qOut, outErr = shellQuoteWinCmd(outPath, "output")
+        if not qOut then return nil, outErr end
+        return '"' .. qExe .. " --batch-manifest " .. qManifest .. " --output " .. qOut .. '"', nil
     end
     return shellQuotePosix(exePath)
         .. " --batch-manifest " .. shellQuotePosix(manifestPath)
-        .. " --output " .. shellQuotePosix(outPath)
+        .. " --output " .. shellQuotePosix(outPath), nil
 end
 
 local function makeUniqueSuffix(photo)
@@ -230,11 +265,11 @@ local function validatePointColorTables(tables)
     return valid, nil
 end
 
-local COLOR_MIXER_BANDS = { "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta" }
+local COLOR_MIXER_BANDS = PluginUtils.COLOR_MIXER_BANDS
 local COLOR_MIXER_KEYS = {}
 local COLOR_MIXER_KEY_SET = {}
 do
-    local prefixes = { "HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment" }
+    local prefixes = PluginUtils.COLOR_MIXER_PREFIXES
     for pIdx = 1, #prefixes do
         for bIdx = 1, #COLOR_MIXER_BANDS do
             local key = prefixes[pIdx] .. COLOR_MIXER_BANDS[bIdx]
@@ -679,7 +714,7 @@ local function applyPointColorsToPhoto(catalog, photo, validPointColors, useDevC
             elseif afterCount > existingCount then
                 devControllerCommitted = true
             elseif afterCount == existingCount and type(afterPc) == "table" then
-                local _, _, preDropped = classifyCommittedPointColors(validPointColors, afterPc, true)
+                local _, _, preDropped = classifyCommittedPointColors(validPointColors, afterPc, hasHueScale0to6(afterPc))
                 if #preDropped == 0 then
                     devControllerCommitted = true
                     logger:info(prefix .. "All incoming swatches are already covered by existing/merged PointColors swatches; skipping applyDevelopSettings fallback.")
@@ -1007,19 +1042,73 @@ local function saveLastAppliedState(catalog, photo, meta)
     end)
 end
 
+local function cloneValue(v)
+    if type(v) ~= "table" then
+        return v
+    end
+    local copy = {}
+    for k, val in pairs(v) do
+        copy[k] = cloneValue(val)
+    end
+    return copy
+end
+
+local function clonePointColorRange(tbl)
+    if type(tbl) ~= "table" then
+        return nil
+    end
+    local ok = validateRangeTable(tbl, "range")
+    if not ok then
+        return nil
+    end
+    return {
+        LowerNone = tbl.LowerNone,
+        LowerFull = tbl.LowerFull,
+        UpperFull = tbl.UpperFull,
+        UpperNone = tbl.UpperNone,
+    }
+end
+
+local function buildPointColorSwatchForDevController(entry)
+    local swatch = {
+        SrcHue = entry.SrcHue,
+        SrcSat = entry.SrcSat,
+        SrcLum = entry.SrcLum,
+        HueShift = entry.HueShift,
+        SatScale = entry.SatScale,
+        LumScale = entry.LumScale,
+        RangeAmount = entry.RangeAmount,
+    }
+    local hueRange = clonePointColorRange(entry.HueRange)
+    local satRange = clonePointColorRange(entry.SatRange)
+    local lumRange = clonePointColorRange(entry.LumRange)
+    if hueRange then swatch.HueRange = hueRange end
+    if satRange then swatch.SatRange = satRange end
+    if lumRange then swatch.LumRange = lumRange end
+    return swatch
+end
+
+local function buildPointColorSwatchForApplySettings(entry, fromScale0to6)
+    local swatch = cloneValue(entry)
+    if type(swatch) == "table" and isFiniteNumber(swatch.SrcHue) then
+        swatch.SrcHue = normalizeCommittedHue(swatch.SrcHue, fromScale0to6)
+    end
+    return swatch
+end
+
 local function writeExistingStateFile(path, stateTbl)
     local okEnc, encoded = LrTasks.pcall(function()
         return json.encode(stateTbl)
     end)
     if not okEnc or type(encoded) ~= "string" then
+        logError("Failed to encode existing state JSON: " .. tostring(encoded))
         return false
     end
-    local f = io.open(path, "wb")
-    if not f then
+    local writeOk, writeErr = writeTextFile(path, encoded)
+    if not writeOk then
+        logError("Failed to write existing state file (" .. tostring(path) .. "): " .. tostring(writeErr))
         return false
     end
-    f:write(encoded)
-    f:close()
     return true
 end
 
@@ -1111,6 +1200,9 @@ local function runSinglePhotoWorkflow(catalog, photo, exePath, tempDir, trackTem
     end
 
     local wroteExisting = writeExistingStateFile(existingStatePath, existingState)
+    if not wroteExisting then
+        logger:warn("Proceeding without existing-state metadata file: " .. tostring(existingStatePath))
+    end
 
     local function clearForCleanExport()
         local zeros = {}
@@ -1125,28 +1217,41 @@ local function runSinglePhotoWorkflow(catalog, photo, exePath, tempDir, trackTem
             end
         end
         if next(zeros) ~= nil then
-            catalog:withWriteAccessDo("ColorCode Clean Base", function()
+            local writeStatus = catalog:withWriteAccessDo("ColorCode Clean Base", function()
                 photo:applyDevelopSettings(zeros)
             end, { timeout = 10 })
+            if writeStatus ~= "executed" then
+                logError("withWriteAccessDo (ColorCode Clean Base) returned status: " .. tostring(writeStatus))
+                error("ColorCode Clean Base catalog write status: " .. tostring(writeStatus))
+            end
         end
         if savedPcRestore then
             if LrApplicationView.getCurrentModuleName() == "develop"
                 and type(LrDevelopController.deletePointColorSwatch) == "function"
             then
-                LrTasks.pcall(function()
+                local delOk, delErr = LrTasks.pcall(function()
                     LrDevelopController.deletePointColorSwatch(true, nil, false)
                 end)
+                if not delOk then
+                    logError("LrDevelopController.deletePointColorSwatch failed during clean base: " .. tostring(delErr))
+                    error("deletePointColorSwatch failed: " .. tostring(delErr))
+                end
                 LrTasks.sleep(0.10)
             else
-                catalog:withWriteAccessDo("ColorCode Clean Base PC", function()
+                local writeStatus = catalog:withWriteAccessDo("ColorCode Clean Base PC", function()
                     photo:applyDevelopSettings({ PointColors = {} })
                 end, { timeout = 10 })
+                if writeStatus ~= "executed" then
+                    logError("withWriteAccessDo (ColorCode Clean Base PC) returned status: " .. tostring(writeStatus))
+                    error("ColorCode Clean Base PC catalog write status: " .. tostring(writeStatus))
+                end
             end
         end
     end
 
     local function restoreAfterCleanExport()
         if not openCleanBase then return end
+        local restoreErrs = {}
         local restoreTbl = {}
         if savedMixerRestore then
             for k, v in pairs(savedMixerRestore) do
@@ -1159,35 +1264,62 @@ local function runSinglePhotoWorkflow(catalog, photo, exePath, tempDir, trackTem
             end
         end
         if next(restoreTbl) ~= nil then
-            catalog:withWriteAccessDo("ColorCode Restore Grade", function()
+            local writeStatus = catalog:withWriteAccessDo("ColorCode Restore Grade", function()
                 photo:applyDevelopSettings(restoreTbl)
             end, { timeout = 10 })
+            if writeStatus ~= "executed" then
+                local msg = "ColorCode Restore Grade catalog write status: " .. tostring(writeStatus)
+                logError("withWriteAccessDo (" .. msg .. ")")
+                restoreErrs[#restoreErrs + 1] = msg
+            end
         end
         if savedPcRestore and #savedPcRestore > 0 then
             if savedPcScale0to6
                 and LrApplicationView.getCurrentModuleName() == "develop"
                 and type(LrDevelopController.addPointColorSwatch) == "function"
             then
-                LrTasks.pcall(function()
-                    for i = 1, #savedPcRestore do
-                        local e = savedPcRestore[i]
-                        LrDevelopController.addPointColorSwatch({
-                            SrcHue = e.SrcHue,
-                            SrcSat = e.SrcSat,
-                            SrcLum = e.SrcLum,
-                            HueShift = e.HueShift,
-                            SatScale = e.SatScale,
-                            LumScale = e.LumScale,
-                            RangeAmount = e.RangeAmount,
-                        }, false)
-                        LrTasks.sleep(0.05)
+                for i = 1, #savedPcRestore do
+                    local e = savedPcRestore[i]
+                    local swatch = buildPointColorSwatchForDevController(e)
+                    local addOk, addErr = LrTasks.pcall(function()
+                        LrDevelopController.addPointColorSwatch(swatch, false)
+                    end)
+                    if not addOk and (swatch.HueRange or swatch.SatRange or swatch.LumRange) then
+                        logger:warn(string.format(
+                            "addPointColorSwatch rejected range tables while restoring swatch %d: %s; retrying without ranges.",
+                            i, tostring(addErr)
+                        ))
+                        swatch.HueRange = nil
+                        swatch.SatRange = nil
+                        swatch.LumRange = nil
+                        addOk, addErr = LrTasks.pcall(function()
+                            LrDevelopController.addPointColorSwatch(swatch, false)
+                        end)
                     end
-                end)
+                    if not addOk then
+                        local msg = string.format("PointColor[%d] restore failed: %s", i, tostring(addErr))
+                        logError(msg)
+                        restoreErrs[#restoreErrs + 1] = msg
+                    end
+                    LrTasks.sleep(0.05)
+                end
             else
-                catalog:withWriteAccessDo("ColorCode Restore PC", function()
-                    photo:applyDevelopSettings({ PointColors = savedPcRestore })
+                local restorePc = {}
+                for i = 1, #savedPcRestore do
+                    restorePc[i] = buildPointColorSwatchForApplySettings(savedPcRestore[i], savedPcScale0to6)
+                end
+                local writeStatus = catalog:withWriteAccessDo("ColorCode Restore PC", function()
+                    photo:applyDevelopSettings({ PointColors = restorePc })
                 end, { timeout = 10 })
+                if writeStatus ~= "executed" then
+                    local msg = "ColorCode Restore PC catalog write status: " .. tostring(writeStatus)
+                    logError("withWriteAccessDo (" .. msg .. ")")
+                    restoreErrs[#restoreErrs + 1] = msg
+                end
             end
+        end
+        if #restoreErrs > 0 then
+            error(table.concat(restoreErrs, "; "))
         end
     end
 
@@ -1195,9 +1327,21 @@ local function runSinglePhotoWorkflow(catalog, photo, exePath, tempDir, trackTem
         local okClear, clearErr = LrTasks.pcall(clearForCleanExport)
         if not okClear then
             logger:warn("Failed to clear existing edits for clean export: " .. tostring(clearErr))
+            local okRest, restErr = LrTasks.pcall(restoreAfterCleanExport)
+            if not okRest then
+                logError("Failed to restore edits after partial clean-base clear failure: " .. tostring(restErr))
+                LrDialogs.message(
+                    "ColorCode",
+                    "Could not finish clearing existing edits and failed to automatically restore them.\n\nPlease check Undo/History in Lightroom and inspect ColorCode.log.\n\nDetails: " .. tostring(restErr),
+                    "warning"
+                )
+            end
             openCleanBase = false
             existingState.openedFromCleanBase = false
-            writeExistingStateFile(existingStatePath, existingState)
+            wroteExisting = writeExistingStateFile(existingStatePath, existingState)
+            if not wroteExisting then
+                safeDelete(existingStatePath)
+            end
         end
     end
 
@@ -1282,7 +1426,16 @@ local function runSinglePhotoWorkflow(catalog, photo, exePath, tempDir, trackTem
     inPath = renderedPath
     logDebug("Preview exported successfully: " .. inPath)
 
-    local cmd = buildCommand(exePath, inPath, outPath, wroteExisting and existingStatePath or nil)
+    local cmd, cmdErr = buildCommand(exePath, inPath, outPath, wroteExisting and existingStatePath or nil)
+    if not cmd then
+        logError("Refusing to launch ColorCode: " .. tostring(cmdErr))
+        LrDialogs.message(
+            "ColorCode",
+            "Cannot launch ColorCode because a path is invalid or contains unsupported characters.\n\nDetails: " .. tostring(cmdErr),
+            "warning"
+        )
+        return
+    end
     logDebug("Executing: " .. cmd)
 
     local exitStatus = LrTasks.execute(cmd)
@@ -1596,7 +1749,16 @@ local function runBatchWorkflow(context, catalog, targetPhotos, firstPhoto, exeP
         return
     end
 
-    local cmd = buildBatchCommand(exePath, manifestPath, outPath)
+    local cmd, cmdErr = buildBatchCommand(exePath, manifestPath, outPath)
+    if not cmd then
+        logError("Refusing to launch ColorCode batch: " .. tostring(cmdErr))
+        LrDialogs.message(
+            "ColorCode",
+            "Cannot launch ColorCode batch mode because a path is invalid or contains unsupported characters.\n\nDetails: " .. tostring(cmdErr),
+            "warning"
+        )
+        return
+    end
     logDebug("Executing batch: " .. cmd)
 
     local exitStatus = LrTasks.execute(cmd)
@@ -1635,11 +1797,16 @@ local function runBatchWorkflow(context, catalog, targetPhotos, firstPhoto, exeP
     for i = 1, totalItems do
         local entry = result.items[i]
         if type(entry) == "table" and entry.applied == true then
+            local hasCg = false
+            if type(entry.colorGrading) == "table" then
+                local cg = validateColorGrading(entry.colorGrading)
+                hasCg = cg ~= nil
+            end
             if applyTarget == "color_mixer" then
-                if type(entry.colorMixer) == "table" then
+                if type(entry.colorMixer) == "table" or hasCg then
                     applicableCount = applicableCount + 1
                 end
-            elseif type(entry.pointColorTables) == "table" and #entry.pointColorTables > 0 then
+            elseif (type(entry.pointColorTables) == "table" and #entry.pointColorTables > 0) or hasCg then
                 applicableCount = applicableCount + 1
             end
         end
@@ -1709,41 +1876,59 @@ local function runBatchWorkflow(context, catalog, targetPhotos, firstPhoto, exeP
                 skippedPayload = skippedPayload + 1
                 logDebug("Batch skipped photo (applied ~= true): " .. label)
             elseif applyTarget == "color_mixer" then
-                local validMixer, mixerErr = validateColorMixer(entry.colorMixer)
-                if not validMixer then
-                    if mixerErr == "empty" then
-                        if entryCg then
-                            local cgRes = applyColorGradingToPhoto(catalog, photo, entryCg, label)
-                            if not cgRes.ok then
-                                errorIssues[#errorIssues + 1] = label .. ": " .. tostring(cgRes.reason)
-                            else
-                                updatedCount = updatedCount + 1
-                            end
-                        else
-                            skippedPayload = skippedPayload + 1
-                            logDebug("Batch skipped photo (empty colorMixer): " .. label)
-                        end
+                if type(entry.colorMixer) ~= "table" and entryCg then
+                    local cgRes = applyColorGradingToPhoto(catalog, photo, entryCg, label)
+                    if not cgRes.ok then
+                        errorIssues[#errorIssues + 1] = label .. ": " .. tostring(cgRes.reason)
                     else
-                        errorIssues[#errorIssues + 1] = label .. ": " .. tostring(mixerErr)
-                        logError(string.format("Invalid colorMixer for %s: %s", label, tostring(mixerErr)))
+                        updatedCount = updatedCount + 1
                     end
                 else
-                    local res = applyColorMixerToPhoto(catalog, photo, validMixer, applyMode, label)
-                    if not res.ok then
-                        errorIssues[#errorIssues + 1] = label .. ": " .. tostring(res.reason)
-                    else
-                        if entryCg then
-                            local cgRes = applyColorGradingToPhoto(catalog, photo, entryCg, label)
-                            if not cgRes.ok then
-                                errorIssues[#errorIssues + 1] = label .. ": " .. tostring(cgRes.reason)
+                    local validMixer, mixerErr = validateColorMixer(entry.colorMixer)
+                    if not validMixer then
+                        if mixerErr == "empty" then
+                            if entryCg then
+                                local cgRes = applyColorGradingToPhoto(catalog, photo, entryCg, label)
+                                if not cgRes.ok then
+                                    errorIssues[#errorIssues + 1] = label .. ": " .. tostring(cgRes.reason)
+                                else
+                                    updatedCount = updatedCount + 1
+                                end
+                            else
+                                skippedPayload = skippedPayload + 1
+                                logDebug("Batch skipped photo (empty colorMixer): " .. label)
                             end
+                        else
+                            errorIssues[#errorIssues + 1] = label .. ": " .. tostring(mixerErr)
+                            logError(string.format("Invalid colorMixer for %s: %s", label, tostring(mixerErr)))
                         end
-                        updatedCount = updatedCount + 1
+                    else
+                        local res = applyColorMixerToPhoto(catalog, photo, validMixer, applyMode, label)
+                        if not res.ok then
+                            errorIssues[#errorIssues + 1] = label .. ": " .. tostring(res.reason)
+                        else
+                            if entryCg then
+                                local cgRes = applyColorGradingToPhoto(catalog, photo, entryCg, label)
+                                if not cgRes.ok then
+                                    errorIssues[#errorIssues + 1] = label .. ": " .. tostring(cgRes.reason)
+                                end
+                            end
+                            updatedCount = updatedCount + 1
+                        end
                     end
                 end
             elseif type(entry.pointColorTables) ~= "table" then
-                errorIssues[#errorIssues + 1] = label .. ": missing pointColorTables"
-                logError("Batch item missing pointColorTables for " .. label)
+                if entryCg then
+                    local cgRes = applyColorGradingToPhoto(catalog, photo, entryCg, label)
+                    if not cgRes.ok then
+                        errorIssues[#errorIssues + 1] = label .. ": " .. tostring(cgRes.reason)
+                    else
+                        updatedCount = updatedCount + 1
+                    end
+                else
+                    errorIssues[#errorIssues + 1] = label .. ": missing pointColorTables"
+                    logError("Batch item missing pointColorTables for " .. label)
+                end
             else
                 local validPointColors, validationErr = validatePointColorTables(entry.pointColorTables)
                 if not validPointColors then

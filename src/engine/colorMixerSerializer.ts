@@ -19,17 +19,21 @@ import { scaleShiftByStrength } from "./guardrails";
 export interface ColorMixerBandDef {
   band: ColorMixerBand;
   centerHueDeg: number;
+  /** Live-measured ProPhoto HSV hue shift (degrees) at slider -100. */
+  negThrowDeg: number;
+  /** Live-measured ProPhoto HSV hue shift (degrees) at slider +100. */
+  posThrowDeg: number;
 }
 
 export const COLOR_MIXER_BANDS: readonly ColorMixerBandDef[] = [
-  { band: "Red", centerHueDeg: 0 },
-  { band: "Orange", centerHueDeg: 30 },
-  { band: "Yellow", centerHueDeg: 60 },
-  { band: "Green", centerHueDeg: 120 },
-  { band: "Aqua", centerHueDeg: 180 },
-  { band: "Blue", centerHueDeg: 240 },
-  { band: "Purple", centerHueDeg: 270 },
-  { band: "Magenta", centerHueDeg: 300 },
+  { band: "Red", centerHueDeg: 0, negThrowDeg: 30.0, posThrowDeg: 30.0 },
+  { band: "Orange", centerHueDeg: 30, negThrowDeg: 30.0, posThrowDeg: 30.0 },
+  { band: "Yellow", centerHueDeg: 60, negThrowDeg: 30.0, posThrowDeg: 36.0 },
+  { band: "Green", centerHueDeg: 120, negThrowDeg: 36.0, posThrowDeg: 48.0 },
+  { band: "Aqua", centerHueDeg: 180, negThrowDeg: 59.0, posThrowDeg: 63.0 },
+  { band: "Blue", centerHueDeg: 240, negThrowDeg: 66.5, posThrowDeg: 41.0 },
+  { band: "Purple", centerHueDeg: 270, negThrowDeg: 40.5, posThrowDeg: 49.5 },
+  { band: "Magenta", centerHueDeg: 300, negThrowDeg: 49.5, posThrowDeg: 30.0 },
 ];
 
 export interface HueScaleCalibration {
@@ -121,7 +125,9 @@ export function buildColorMixerSettings(
     ...DEFAULT_GUARDRAIL_CONFIG,
     ...guardrails,
   };
-  const hueScale = clamp(mixerHueScaleDeg, 10, 120);
+  const scaleFactor =
+    clamp(mixerHueScaleDeg, 10, 120) /
+    DEFAULT_HUE_SCALE_CALIBRATION.mixerHueScaleDeg;
   const shiftById = new Map<string, SwatchShift>();
   for (const sh of shifts) {
     shiftById.set(sh.swatchId, sh);
@@ -168,7 +174,7 @@ export function buildColorMixerSettings(
   const skinCappedBands: ColorMixerBand[] = [];
   let activeBandCount = 0;
 
-  for (const { band } of COLOR_MIXER_BANDS) {
+  for (const { band, negThrowDeg, posThrowDeg } of COLOR_MIXER_BANDS) {
     const acc = accByBand.get(band);
     if (!acc || acc.weightSum <= 0) continue;
 
@@ -184,7 +190,8 @@ export function buildColorMixerSettings(
       }
     }
 
-    const lrHue = Math.round(clamp((avgHueDeg / hueScale) * 100, -100, 100));
+    const bandThrowDeg = (avgHueDeg >= 0 ? posThrowDeg : negThrowDeg) * scaleFactor;
+    const lrHue = Math.round(clamp((avgHueDeg / bandThrowDeg) * 100, -100, 100));
     const lrSat = Math.round(clamp(avgSat * 100, -100, 100));
     const lrLum = Math.round(clamp(avgLum * 100, -100, 100));
 

@@ -1230,17 +1230,31 @@ export function ColorWheel({
                   : pureHueRgb(srcAngle, activeWheelMode)
                 : sw.rgb;
               const fillHex = effectivePureHue ? rgbToHex(dotRgb) : realHex;
-              const tooltip = sw.label
-                ? `#${index + 1} ${sw.label} · ${realHex}`
-                : `#${index + 1} ${getHueName(sw.stdHue, isAchromatic || sw.oklch[1] < 0.025 ? 0.04 : undefined)} · ${realHex}`;
+              const labelName = sw.label
+                ? sw.label
+                : getHueName(
+                    sw.stdHue,
+                    isAchromatic || sw.oklch[1] < 0.025 ? 0.04 : undefined
+                  );
+              const tooltip = `#${index + 1} ${labelName} · ${realHex}`;
 
               return (
                 <g
                   key={sw.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Swatch ${index + 1}: ${labelName} ${realHex}${sw.muted ? " (muted)" : ""}${sw.pinned ? " (pinned)" : ""}`}
+                  aria-pressed={isFocused}
                   onClick={() => onFocusSwatch(isFocused ? null : sw.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onFocusSwatch(isFocused ? null : sw.id);
+                    }
+                  }}
                   onMouseEnter={() => onFocusSwatch(sw.id)}
                   onMouseLeave={() => onFocusSwatch(null)}
-                  className="cursor-pointer"
+                  className="cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/80"
                   opacity={sw.muted ? 0.28 : dimmed ? 0.32 : 1}
                   style={{ transition: opacityTransition }}
                 >

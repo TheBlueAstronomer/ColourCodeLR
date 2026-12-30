@@ -159,4 +159,22 @@ describe("colorGradingAuto", () => {
     expect(xmp).toContain(`crs:ColorGradeBlending="${cg.ColorGradeBlending}"`);
     expect(xmp).toContain(`crs:SplitToningBalance="${cg.SplitToningBalance}"`);
   });
+
+  it("extracts gamut-safe hue without hard-clipping rotation on extreme saturated casts", () => {
+    const width = 40;
+    const height = 10;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let p = 0; p < width * height; p++) {
+      const idx = p * 4;
+      // Vivid cyan-teal shadow cast (L ≈ 0.27) that would clip at C=0.14
+      rgba[idx] = 0;
+      rgba[idx + 1] = 52;
+      rgba[idx + 2] = 60;
+      rgba[idx + 3] = 255;
+    }
+    const extracted = extractReferenceSplitTone(rgba, width, height);
+    expect(extracted.shadow.sat).toBeGreaterThan(0);
+    expect(extracted.shadow.hue).toBeGreaterThanOrEqual(170);
+    expect(extracted.shadow.hue).toBeLessThanOrEqual(210);
+  });
 });

@@ -9,6 +9,7 @@ export type OklchTuple = [number, number, number];
 export type HslTuple = [number, number, number];
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   if (value <= min) return min;
   if (value >= max) return max;
   return value;
@@ -25,6 +26,7 @@ export function normalizeHue(deg: number): number {
 
 /** Signed shortest angular delta from `fromDeg` to `toDeg` in (-180, 180]. */
 export function shortestAngularDelta(fromDeg: number, toDeg: number): number {
+  if (!Number.isFinite(fromDeg) || !Number.isFinite(toDeg)) return 0;
   let delta = (((toDeg - fromDeg) % 360) + 540) % 360 - 180;
   if (delta <= -180) delta += 360;
   return delta === 0 ? 0 : delta;
@@ -36,6 +38,19 @@ export function srgbToLinear(c: number): number {
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
 
+const SRGB_TO_LINEAR_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  SRGB_TO_LINEAR_LUT[i] = srgbToLinear(i / 255);
+}
+
+/** Fast 8-bit sRGB [0..255] channel to linear-light RGB [0, 1] via a 256-entry LUT. */
+export function srgbToLinearByte(byte: number): number {
+  if (!Number.isFinite(byte)) return 0;
+  if (byte <= 0) return SRGB_TO_LINEAR_LUT[0];
+  if (byte >= 255) return SRGB_TO_LINEAR_LUT[255];
+  return SRGB_TO_LINEAR_LUT[Math.round(byte)];
+}
+
 /** Convert linear-light RGB channel [0, 1] to sRGB [0, 1]. */
 export function linearToSrgb(c: number): number {
   const v = clamp(c, 0, 1);
@@ -44,9 +59,18 @@ export function linearToSrgb(c: number): number {
 
 /** Convert 8-bit sRGB [0..255] to OKLab [L (0..1), a, b]. */
 export function rgbToOklab(r: number, g: number, b: number): OklabTuple {
-  const lr = srgbToLinear(r / 255);
-  const lg = srgbToLinear(g / 255);
-  const lb = srgbToLinear(b / 255);
+  const lr =
+    Number.isInteger(r) && r >= 0 && r <= 255
+      ? SRGB_TO_LINEAR_LUT[r]
+      : srgbToLinear(r / 255);
+  const lg =
+    Number.isInteger(g) && g >= 0 && g <= 255
+      ? SRGB_TO_LINEAR_LUT[g]
+      : srgbToLinear(g / 255);
+  const lb =
+    Number.isInteger(b) && b >= 0 && b <= 255
+      ? SRGB_TO_LINEAR_LUT[b]
+      : srgbToLinear(b / 255);
 
   const l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
   const m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
@@ -256,8 +280,12 @@ export function describeHueDetail(
     if (sat !== undefined && sat < 0.06) {
       return `Shadow · slight ${baseName} cast`;
     }
-    const temp =
-      h < 68 || h >= 330 ? "warm " : h >= 150 && h < 270 ? "cool " : "";
+    let temp = "";
+    if (h < 68 || h >= 330) {
+      temp = "warm ";
+    } else if (h >= 150 && h < 270) {
+      temp = "cool ";
+    }
     return `Shadow · ${temp}${baseName} cast`;
   }
 
