@@ -201,12 +201,14 @@ export function computeZoneTintGaps(
 
     const refWarmth = warmthScore(referenceSample.stdHue);
     const srcWarmth = warmthScore(sourceSample.stdHue);
-    const direction =
-      Math.abs(refWarmth - srcWarmth) < 0.08
-        ? `toward ${referenceSample.hueName}`
-        : refWarmth > srcWarmth
-          ? `warmer toward ${referenceSample.hueName}`
-          : `cooler toward ${referenceSample.hueName}`;
+    let direction: string;
+    if (Math.abs(refWarmth - srcWarmth) < 0.08) {
+      direction = `toward ${referenceSample.hueName}`;
+    } else if (refWarmth > srcWarmth) {
+      direction = `warmer toward ${referenceSample.hueName}`;
+    } else {
+      direction = `cooler toward ${referenceSample.hueName}`;
+    }
 
     return {
       zone,
@@ -253,7 +255,6 @@ export function matchSwatchesToReference(
 
   const shifts: SwatchShift[] = sourceSwatches.map((sw) => {
     if (sw.muted || sw.pinned || refTargets.length === 0) {
-      targetHexBySwatchId[sw.id] = rgbToHex(sw.rgb);
       return {
         swatchId: sw.id,
         targetRybHue: sw.rybHue,
@@ -285,11 +286,6 @@ export function matchSwatchesToReference(
     const targetRybHue =
       deltaHueDeg === rawDeltaStdDeg ? targetRef.rybHue : toRybHue(targetStdHue);
 
-    const [, srcSat, srcLum] = rgbToHsl(sw.rgb[0], sw.rgb[1], sw.rgb[2]);
-    targetHexBySwatchId[sw.id] = rgbToHex(
-      hslToRgb(normalizeHue(sw.stdHue + deltaHueDeg * s), srcSat, srcLum)
-    );
-
     return {
       swatchId: sw.id,
       targetRybHue,
@@ -301,10 +297,19 @@ export function matchSwatchesToReference(
     };
   });
 
+  const sourceById = new Map<string, ExtractedSwatch>();
+  for (const sw of sourceSwatches) {
+    sourceById.set(sw.id, sw);
+  }
+
   const shieldedShifts = applySkinShield(sourceSwatches, shifts, cfg);
   for (const sh of shieldedShifts) {
-    const sw = sourceSwatches.find((item) => item.id === sh.swatchId);
-    if (!sw || sw.muted || sw.pinned || refTargets.length === 0) continue;
+    const sw = sourceById.get(sh.swatchId);
+    if (!sw) continue;
+    if (sw.muted || sw.pinned || refTargets.length === 0) {
+      targetHexBySwatchId[sw.id] = rgbToHex(sw.rgb);
+      continue;
+    }
     const [, srcSat, srcLum] = rgbToHsl(sw.rgb[0], sw.rgb[1], sw.rgb[2]);
     targetHexBySwatchId[sw.id] = rgbToHex(
       hslToRgb(normalizeHue(sw.stdHue + sh.deltaHueDeg * s), srcSat, srcLum)

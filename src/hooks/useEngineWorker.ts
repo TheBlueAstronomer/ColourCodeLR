@@ -131,6 +131,8 @@ export function useEngineWorker(): UseEngineWorkerResult {
         setLastHarmonies(data.result.harmonies);
         setDurationMs(data.result.durationMs);
       } else if (data.type === "resolve_result") {
+        stopLabourTimer();
+        setIsAnalyzing(false);
         setIsResolving(false);
         setError(null);
         setLastHarmonies(data.harmonies);
@@ -198,6 +200,8 @@ export function useEngineWorker(): UseEngineWorkerResult {
       if (!worker) return;
 
       const requestId = ++requestIdRef.current;
+      stopLabourTimer();
+      setIsAnalyzing(false);
       setIsResolving(true);
       setError(null);
 
@@ -210,7 +214,7 @@ export function useEngineWorker(): UseEngineWorkerResult {
       };
       worker.postMessage(message);
     },
-    []
+    [stopLabourTimer]
   );
 
   const clearError = useCallback(() => setError(null), []);

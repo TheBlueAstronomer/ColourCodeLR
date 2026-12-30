@@ -823,8 +823,14 @@ export function PreviewCanvas({
 
   const handleSplitPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     if (isDraggingSplit) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
       setIsDraggingSplit(false);
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore synthetic release failures
+      }
     }
   };
 

@@ -1,3 +1,5 @@
+import { COLOR_MIXER_BANDS } from "../engine/colorMixerSerializer";
+import { srgbToLinear } from "../engine/colorSpace";
 import type { ColorGradingSettings } from "../types/contract";
 
 export interface PreviewSwatchUniform {
@@ -73,19 +75,21 @@ const float HUE_CUTOFF = BASE_HUE_SIGMA * 2.5;
 
 uniform sampler2D u_image;
 uniform int u_swatchCount;
-uniform vec3 u_srcHsl[MAX_SWATCHES];   // x: hue [0..1], y: sat [0..1], z: lum [0..1] (sRGB HSL)
-uniform vec3 u_deltas[MAX_SWATCHES];   // Mixer: [slider -1..1, sat -1..1, lum -1..1]; PC: [dHue rad, sat, lum]
-uniform float u_weights[MAX_SWATCHES]; // 0 disables swatch
+uniform vec3 u_swatchPpHsv[MAX_SWATCHES]; // Precomputed Linear ProPhoto HSV per swatch
+uniform vec3 u_deltas[MAX_SWATCHES];      // Mixer: [slider -1..1, sat -1..1, lum -1..1]; PC: [dHue rad, sat, lum]
+uniform float u_weights[MAX_SWATCHES];    // 0 disables swatch
+uniform vec2 u_mixerThrows[8];            // x: negThrowDeg, y: posThrowDeg (from COLOR_MIXER_BANDS)
 uniform float u_strength;
 uniform int u_showOriginal;
 uniform float u_splitPos;
 uniform int u_bypassToneGates;
 uniform int u_broadMixerMode;
 uniform int u_cgEnabled;
-uniform vec2 u_cgShadow;       // x: hue [0..1], y: sat [0..1]
-uniform vec2 u_cgMidtone;      // x: hue [0..1], y: sat [0..1]
-uniform vec2 u_cgHighlight;    // x: hue [0..1], y: sat [0..1]
-uniform vec2 u_cgBlendBalance; // x: blending [0..1], y: balance [-1..1]
+uniform vec3 u_cgSats;                    // x: shadow, y: midtone, z: highlight [0..1]
+uniform vec2 u_cgShadowDir;               // Precomputed OKLab unit tint direction
+uniform vec2 u_cgMidtoneDir;              // Precomputed OKLab unit tint direction
+uniform vec2 u_cgHighlightDir;            // Precomputed OKLab unit tint direction
+uniform vec2 u_cgBlendBalance;            // x: blending [0..1], y: balance [-1..1]
 
 in vec2 v_uv;
 out vec4 outColor;
@@ -159,23 +163,6 @@ vec3 hsvToRgb(vec3 hsv) {
   return rgb + m;
 }
 
-vec3 hslToSrgb(vec3 hsl) {
-  float h = fract(hsl.x) * 6.0;
-  float s = clamp(hsl.y, 0.0, 1.0);
-  float l = clamp(hsl.z, 0.0, 1.0);
-  float c = (1.0 - abs(2.0 * l - 1.0)) * s;
-  float x = c * (1.0 - abs(mod(h, 2.0) - 1.0));
-  float m = l - 0.5 * c;
-  vec3 rgb;
-  if (h < 1.0)      rgb = vec3(c, x, 0.0);
-  else if (h < 2.0) rgb = vec3(x, c, 0.0);
-  else if (h < 3.0) rgb = vec3(0.0, c, x);
-  else if (h < 4.0) rgb = vec3(0.0, x, c);
-  else if (h < 5.0) rgb = vec3(x, 0.0, c);
-  else              rgb = vec3(c, 0.0, x);
-  return clamp(rgb + m, 0.0, 1.0);
-}
-
 float circularHueDist(float a, float b) {
   float d = abs(a - b);
   return min(d, 1.0 - d);
@@ -184,17 +171,8 @@ float circularHueDist(float a, float b) {
 // Convert normalized Color Mixer slider [-1..1] to ProPhoto HSV hue degrees
 // using Lightroom Classic's live-measured asymmetric throws per band.
 float mixerBandHueDeg(int idx, float slider) {
-  float negThrow = 30.0;
-  float posThrow = 30.0;
-  if (idx == 0)      { negThrow = 30.0; posThrow = 30.0; } // Red
-  else if (idx == 1) { negThrow = 30.0; posThrow = 30.0; } // Orange
-  else if (idx == 2) { negThrow = 30.0; posThrow = 36.0; } // Yellow
-  else if (idx == 3) { negThrow = 36.0; posThrow = 48.0; } // Green
-  else if (idx == 4) { negThrow = 59.0; posThrow = 63.0; } // Aqua
-  else if (idx == 5) { negThrow = 66.5; posThrow = 41.0; } // Blue
-  else if (idx == 6) { negThrow = 40.5; posThrow = 49.5; } // Purple
-  else               { negThrow = 49.5; posThrow = 30.0; } // Magenta
-  return slider * ((slider >= 0.0) ? posThrow : negThrow);
+  vec2 throws = u_mixerThrows[idx];
+  return slider * ((slider >= 0.0) ? throws.y : throws.x);
 }
 
 // Cosine-interpolated 8-knot Lightroom Classic Color Mixer response in Linear
@@ -285,13 +263,6 @@ vec3 oklabToLinearSrgb(vec3 lab) {
   );
 }
 
-vec2 lrHueToOklabDir(float hue01) {
-  vec3 tintLin = srgbToLinear(hslToSrgb(vec3(hue01, 1.0, 0.5)));
-  vec3 lab = linearSrgbToOklab(tintLin);
-  float c = length(lab.yz);
-  return (c > 1e-5) ? (lab.yz / c) : vec2(0.0);
-}
-
 vec3 applyColorGradingLin(vec3 lin) {
   if (u_cgEnabled == 0) return lin;
   vec3 lab = linearSrgbToOklab(max(lin, vec3(0.0)));
@@ -310,14 +281,14 @@ vec3 applyColorGradingLin(vec3 lin) {
   // Subtle Lightroom 0..100 Sat (normalized 0..1) -> OKLab chroma offsets calibrated
   // against live renders, tapering on already-saturated areas (e.g. cobalt skies).
   float chromaTaper = 1.0 - smoothstep(0.14, 0.30, length(lab.yz)) * 0.45;
-  if (u_cgShadow.y > 0.001) {
-    tint += lrHueToOklabDir(u_cgShadow.x) * (u_cgShadow.y * 0.11 * wShadow * chromaTaper);
+  if (u_cgSats.x > 0.001) {
+    tint += u_cgShadowDir * (u_cgSats.x * 0.11 * wShadow * chromaTaper);
   }
-  if (u_cgMidtone.y > 0.001) {
-    tint += lrHueToOklabDir(u_cgMidtone.x) * (u_cgMidtone.y * 0.10 * wMidtone * chromaTaper);
+  if (u_cgSats.y > 0.001) {
+    tint += u_cgMidtoneDir * (u_cgSats.y * 0.10 * wMidtone * chromaTaper);
   }
-  if (u_cgHighlight.y > 0.001) {
-    tint += lrHueToOklabDir(u_cgHighlight.x) * (u_cgHighlight.y * 0.11 * wHighlight * chromaTaper);
+  if (u_cgSats.z > 0.001) {
+    tint += u_cgHighlightDir * (u_cgSats.z * 0.11 * wHighlight * chromaTaper);
   }
 
   vec3 nextLab = vec3(L, lab.y + tint.x, lab.z + tint.y);
@@ -379,8 +350,7 @@ void main() {
           float swWeight = u_weights[i];
           if (swWeight <= 0.0001) continue;
 
-          // Convert swatch sRGB HSL to Linear ProPhoto HSV so hue distance matches Lightroom
-          vec3 swPpHsv = rgbToHsv(max(srgbLinToProPhoto(srgbToLinear(hslToSrgb(u_srcHsl[i]))), vec3(0.0)));
+          vec3 swPpHsv = u_swatchPpHsv[i];
           float dh = circularHueDist(ppHsv.x, swPpHsv.x);
           if (dh > HUE_CUTOFF) continue;
 
@@ -415,6 +385,94 @@ void main() {
   outColor = vec4(linearToSrgb(outLin), tex.a);
 }
 `;
+
+export function hsl01ToSrgb01(h01: number, s: number, l: number): [number, number, number] {
+  const safeH = Number.isFinite(h01) ? (((h01 % 1) + 1) % 1) * 6 : 0;
+  const sc = Number.isFinite(s) ? Math.max(0, Math.min(1, s)) : 0;
+  const lc = Number.isFinite(l) ? Math.max(0, Math.min(1, l)) : 0;
+  const c = (1 - Math.abs(2 * lc - 1)) * sc;
+  const x = c * (1 - Math.abs((safeH % 2) - 1));
+  const m = lc - 0.5 * c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (safeH < 1) {
+    r = c;
+    g = x;
+  } else if (safeH < 2) {
+    r = x;
+    g = c;
+  } else if (safeH < 3) {
+    g = c;
+    b = x;
+  } else if (safeH < 4) {
+    g = x;
+    b = c;
+  } else if (safeH < 5) {
+    r = x;
+    b = c;
+  } else {
+    r = c;
+    b = x;
+  }
+  return [
+    Math.max(0, Math.min(1, r + m)),
+    Math.max(0, Math.min(1, g + m)),
+    Math.max(0, Math.min(1, b + m)),
+  ];
+}
+
+/** Convert sRGB HSL [0..1] to Linear ProPhoto HSV [0..1] matching the GPU shader. */
+export function srgbHslToProPhotoHsv(
+  h01: number,
+  s: number,
+  l: number
+): [number, number, number] {
+  const [sr, sg, sb] = hsl01ToSrgb01(h01, s, l);
+  const lr = srgbToLinear(sr);
+  const lg = srgbToLinear(sg);
+  const lb = srgbToLinear(sb);
+
+  const pr = Math.max(0, 0.529317 * lr + 0.330092 * lg + 0.140588 * lb);
+  const pg = Math.max(0, 0.098368 * lr + 0.873465 * lg + 0.028169 * lb);
+  const pb = Math.max(0, 0.016879 * lr + 0.117663 * lg + 0.865457 * lb);
+
+  const cMax = Math.max(pr, pg, pb);
+  const cMin = Math.min(pr, pg, pb);
+  const d = cMax - cMin;
+  let h = 0;
+  const sat = cMax > 1e-6 ? d / cMax : 0;
+  if (d > 1e-6) {
+    if (cMax === pr) {
+      h = ((((pg - pb) / d) % 6) + 6) % 6;
+    } else if (cMax === pg) {
+      h = (pb - pr) / d + 2;
+    } else {
+      h = (pr - pg) / d + 4;
+    }
+    h /= 6;
+  }
+  return [h, Math.max(0, Math.min(1, sat)), Math.max(cMax, 0)];
+}
+
+/** Compute unit OKLab chromaticity direction (a, b) for a Lightroom hue [0..1]. */
+export function lrHueToOklabDir(hue01: number): [number, number] {
+  const [sr, sg, sb] = hsl01ToSrgb01(hue01, 1.0, 0.5);
+  const lr = srgbToLinear(sr);
+  const lg = srgbToLinear(sg);
+  const lb = srgbToLinear(sb);
+
+  const l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+  const m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+  const s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+  const l_ = Math.cbrt(Math.max(0, l));
+  const m_ = Math.cbrt(Math.max(0, m));
+  const s_ = Math.cbrt(Math.max(0, s));
+  const a = 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_;
+  const b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_;
+  const c = Math.hypot(a, b);
+  return c > 1e-5 ? [a / c, b / c] : [0, 0];
+}
 
 export function rgbToHslNormalized(rgb: [number, number, number]): [number, number, number] {
   const r = rgb[0] / 255;
@@ -478,7 +536,7 @@ export class PreviewRenderer {
   private uniforms: {
     image: WebGLUniformLocation | null;
     swatchCount: WebGLUniformLocation | null;
-    srcHsl: WebGLUniformLocation | null;
+    swatchPpHsv: WebGLUniformLocation | null;
     deltas: WebGLUniformLocation | null;
     weights: WebGLUniformLocation | null;
     strength: WebGLUniformLocation | null;
@@ -487,14 +545,15 @@ export class PreviewRenderer {
     bypassToneGates: WebGLUniformLocation | null;
     broadMixerMode: WebGLUniformLocation | null;
     cgEnabled: WebGLUniformLocation | null;
-    cgShadow: WebGLUniformLocation | null;
-    cgMidtone: WebGLUniformLocation | null;
-    cgHighlight: WebGLUniformLocation | null;
+    cgSats: WebGLUniformLocation | null;
+    cgShadowDir: WebGLUniformLocation | null;
+    cgMidtoneDir: WebGLUniformLocation | null;
+    cgHighlightDir: WebGLUniformLocation | null;
     cgBlendBalance: WebGLUniformLocation | null;
   } | null = null;
 
   // Reused typed arrays to keep 60fps dragging allocation-free
-  private srcHslBuf = new Float32Array(MAX_SWATCHES * 3);
+  private swatchPpHsvBuf = new Float32Array(MAX_SWATCHES * 3);
   private deltasBuf = new Float32Array(MAX_SWATCHES * 3);
   private weightsBuf = new Float32Array(MAX_SWATCHES);
 
@@ -621,7 +680,7 @@ export class PreviewRenderer {
     this.uniforms = {
       image: gl.getUniformLocation(program, "u_image"),
       swatchCount: gl.getUniformLocation(program, "u_swatchCount"),
-      srcHsl: gl.getUniformLocation(program, "u_srcHsl[0]"),
+      swatchPpHsv: gl.getUniformLocation(program, "u_swatchPpHsv[0]"),
       deltas: gl.getUniformLocation(program, "u_deltas[0]"),
       weights: gl.getUniformLocation(program, "u_weights[0]"),
       strength: gl.getUniformLocation(program, "u_strength"),
@@ -630,11 +689,21 @@ export class PreviewRenderer {
       bypassToneGates: gl.getUniformLocation(program, "u_bypassToneGates"),
       broadMixerMode: gl.getUniformLocation(program, "u_broadMixerMode"),
       cgEnabled: gl.getUniformLocation(program, "u_cgEnabled"),
-      cgShadow: gl.getUniformLocation(program, "u_cgShadow"),
-      cgMidtone: gl.getUniformLocation(program, "u_cgMidtone"),
-      cgHighlight: gl.getUniformLocation(program, "u_cgHighlight"),
+      cgSats: gl.getUniformLocation(program, "u_cgSats"),
+      cgShadowDir: gl.getUniformLocation(program, "u_cgShadowDir"),
+      cgMidtoneDir: gl.getUniformLocation(program, "u_cgMidtoneDir"),
+      cgHighlightDir: gl.getUniformLocation(program, "u_cgHighlightDir"),
       cgBlendBalance: gl.getUniformLocation(program, "u_cgBlendBalance"),
     };
+
+    // Upload Color Mixer per-band asymmetric throws once from the shared serializer table
+    const mixerThrowsLoc = gl.getUniformLocation(program, "u_mixerThrows[0]");
+    const mixerThrowsBuf = new Float32Array(COLOR_MIXER_BANDS.length * 2);
+    for (let i = 0; i < COLOR_MIXER_BANDS.length; i++) {
+      mixerThrowsBuf[i * 2] = COLOR_MIXER_BANDS[i].negThrowDeg;
+      mixerThrowsBuf[i * 2 + 1] = COLOR_MIXER_BANDS[i].posThrowDeg;
+    }
+    gl.uniform2fv(mixerThrowsLoc, mixerThrowsBuf);
 
     if (this.texture) {
       gl.deleteTexture(this.texture);
@@ -715,23 +784,28 @@ export class PreviewRenderer {
 
     const gl = this.gl;
     const count = Math.min(params.swatches.length, MAX_SWATCHES);
+    const isMixerMode = Boolean(params.broadMixerMode && count >= 8);
 
-    this.srcHslBuf.fill(0);
+    this.swatchPpHsvBuf.fill(0);
     this.deltasBuf.fill(0);
     this.weightsBuf.fill(0);
 
     for (let i = 0; i < count; i++) {
       const sw = params.swatches[i];
       const base = i * 3;
-      const normHue = (((sw.stdHue % 360) + 360) % 360) / 360;
-      this.srcHslBuf[base] = normHue;
-      this.srcHslBuf[base + 1] = sw.sat;
-      this.srcHslBuf[base + 2] = sw.lum;
+      if (!isMixerMode) {
+        const normHue = (((sw.stdHue % 360) + 360) % 360) / 360;
+        const [ppH, ppS, ppV] = srgbHslToProPhotoHsv(normHue, sw.sat, sw.lum);
+        this.swatchPpHsvBuf[base] = ppH;
+        this.swatchPpHsvBuf[base + 1] = ppS;
+        this.swatchPpHsvBuf[base + 2] = ppV;
+      }
 
-      // In Color Mixer mode, pass normalized slider fraction [-1..1] directly so the
-      // shader applies Lightroom's live-calibrated per-band asymmetric throws.
+      // In Color Mixer mode (only active with >= 8 swatches, matching the GPU shader),
+      // pass normalized slider fraction [-1..1] directly so the shader applies
+      // Lightroom's live-calibrated per-band asymmetric throws.
       // In Point Color mode, convert degrees to radians for ProPhoto HSV rotation.
-      this.deltasBuf[base] = params.broadMixerMode
+      this.deltasBuf[base] = isMixerMode
         ? Math.max(-1, Math.min(1, sw.deltaHueDeg / 100))
         : (sw.deltaHueDeg * Math.PI) / 180;
       this.deltasBuf[base + 1] = sw.deltaSat;
@@ -747,14 +821,14 @@ export class PreviewRenderer {
 
     gl.uniform1i(this.uniforms.image, 0);
     gl.uniform1i(this.uniforms.swatchCount, count);
-    gl.uniform3fv(this.uniforms.srcHsl, this.srcHslBuf);
+    gl.uniform3fv(this.uniforms.swatchPpHsv, this.swatchPpHsvBuf);
     gl.uniform3fv(this.uniforms.deltas, this.deltasBuf);
     gl.uniform1fv(this.uniforms.weights, this.weightsBuf);
     gl.uniform1f(this.uniforms.strength, Math.max(0, Math.min(1, params.strength)));
     gl.uniform1i(this.uniforms.showOriginal, params.showOriginal ? 1 : 0);
     gl.uniform1f(this.uniforms.splitPos, params.splitPos);
     gl.uniform1i(this.uniforms.bypassToneGates, params.bypassToneGates ? 1 : 0);
-    gl.uniform1i(this.uniforms.broadMixerMode, params.broadMixerMode ? 1 : 0);
+    gl.uniform1i(this.uniforms.broadMixerMode, isMixerMode ? 1 : 0);
 
     const cg = params.colorGrading;
     const shSat = cg ? Math.max(0, Math.min(1, (cg.SplitToningShadowSaturation ?? 0) / 100)) : 0;
@@ -762,21 +836,23 @@ export class PreviewRenderer {
     const hiSat = cg ? Math.max(0, Math.min(1, (cg.SplitToningHighlightSaturation ?? 0) / 100)) : 0;
     const cgActive = Boolean(cg && (shSat > 0 || midSat > 0 || hiSat > 0));
     gl.uniform1i(this.uniforms.cgEnabled, cgActive ? 1 : 0);
-    gl.uniform2f(
-      this.uniforms.cgShadow,
-      cg ? ((((cg.SplitToningShadowHue ?? 0) % 360) + 360) % 360) / 360 : 0,
-      shSat
-    );
-    gl.uniform2f(
-      this.uniforms.cgMidtone,
-      cg ? ((((cg.ColorGradeMidtoneHue ?? 0) % 360) + 360) % 360) / 360 : 0,
-      midSat
-    );
-    gl.uniform2f(
-      this.uniforms.cgHighlight,
-      cg ? ((((cg.SplitToningHighlightHue ?? 0) % 360) + 360) % 360) / 360 : 0,
-      hiSat
-    );
+    gl.uniform3f(this.uniforms.cgSats, shSat, midSat, hiSat);
+
+    const shDir =
+      cg && shSat > 0.001
+        ? lrHueToOklabDir(((((cg.SplitToningShadowHue ?? 0) % 360) + 360) % 360) / 360)
+        : ([0, 0] as [number, number]);
+    const midDir =
+      cg && midSat > 0.001
+        ? lrHueToOklabDir(((((cg.ColorGradeMidtoneHue ?? 0) % 360) + 360) % 360) / 360)
+        : ([0, 0] as [number, number]);
+    const hiDir =
+      cg && hiSat > 0.001
+        ? lrHueToOklabDir(((((cg.SplitToningHighlightHue ?? 0) % 360) + 360) % 360) / 360)
+        : ([0, 0] as [number, number]);
+    gl.uniform2f(this.uniforms.cgShadowDir, shDir[0], shDir[1]);
+    gl.uniform2f(this.uniforms.cgMidtoneDir, midDir[0], midDir[1]);
+    gl.uniform2f(this.uniforms.cgHighlightDir, hiDir[0], hiDir[1]);
     gl.uniform2f(
       this.uniforms.cgBlendBalance,
       cg ? Math.max(0, Math.min(1, (cg.ColorGradeBlending ?? 50) / 100)) : 0.5,

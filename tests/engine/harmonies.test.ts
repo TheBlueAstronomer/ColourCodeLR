@@ -603,4 +603,46 @@ describe("harmonies & guardrails", () => {
     expect(harmonySteps.find((s) => s.swatchId === "a")?.detail).toContain("bleed");
     expect(harmonySteps.find((s) => s.swatchId === "dup")?.detail).toContain("merges it into");
   });
+
+  it("uses calibrated 35° default and optional pointColorHueScaleDeg in recipe Hue Shift text", () => {
+    const sky = makeSwatch("sky", 200, 1);
+    const harmony: HarmonySuggestion = {
+      type: "complementary",
+      baseRotationRyb: 60,
+      anchorRybHues: [60, 240],
+      anchorStdHues: [30, 240],
+      score: 14,
+      shifts: [
+        { swatchId: "sky", targetRybHue: 230, targetStdHue: 214, deltaHueDeg: 14, deltaSat: 0, deltaLum: 0 },
+      ],
+    };
+
+    const calibratedSteps = buildLightroomRecipe([sky], harmony, 1, []);
+    // 14 / 35 * 100 = +40
+    expect(calibratedSteps[0].detail).toContain("Hue Shift +40");
+
+    const customSteps = buildLightroomRecipe([sky], harmony, 1, [], undefined, undefined, undefined, 70);
+    // 14 / 70 * 100 = +20
+    expect(customSteps[0].detail).toContain("Hue Shift +20");
+
+    const refSteps = buildReferenceRecipe(
+      [sky],
+      {
+        shifts: harmony.shifts,
+        anchorRybHues: [230],
+        anchorStdHues: [214],
+        targetHexBySwatchId: {},
+        missingRefHues: [],
+        zoneTintGaps: [],
+        matchPct: 86,
+      },
+      1,
+      [],
+      undefined,
+      undefined,
+      50
+    );
+    // 14 / 50 * 100 = +28
+    expect(refSteps[0].detail).toContain("Hue Shift +28");
+  });
 });

@@ -91,7 +91,8 @@ fn strip_flag_value(arg: &OsStr, prefix: &str) -> Option<PathBuf> {
 }
 
 /// Parse `--input <path>` / `--input=<path>`, `--output <path>` / `--output=<path>`,
-/// and `--batch-manifest <path>` / `--batch-manifest=<path>` from raw OS arguments
+/// `--batch-manifest <path>` / `--batch-manifest=<path>`, and
+/// `--existing-state <path>` / `--existing-state=<path>` from raw OS arguments
 /// (without argv[0]), preserving spaces and non-ASCII Unicode paths.
 pub fn parse_cli_args(args: impl IntoIterator<Item = OsString>) -> SessionState {
     let mut input_path: Option<PathBuf> = None;
@@ -194,15 +195,24 @@ fn write_utf8_atomic(path: &Path, contents: &str) -> Result<(), String> {
     };
     let tmp_path = path.with_file_name(tmp_name);
 
-    let write_and_rename =
-        fs::write(&tmp_path, contents.as_bytes()).and_then(|_| fs::rename(&tmp_path, path));
+    fs::write(&tmp_path, contents.as_bytes()).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!(
+            "Failed to write temporary output file '{}': {e}",
+            tmp_path.display()
+        )
+    })?;
 
-    if write_and_rename.is_ok() {
-        return Ok(());
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to atomically replace output file '{}' with '{}': {e}",
+            path.display(),
+            tmp_path.display()
+        ));
     }
 
-    let _ = fs::remove_file(&tmp_path);
-    fs::write(path, contents.as_bytes()).map_err(|e| format!("Failed to write output file: {e}"))
+    Ok(())
 }
 
 #[tauri::command]
@@ -256,7 +266,12 @@ fn finish_session(
 fn cancel_session(app: AppHandle, state: State<'_, SessionState>) -> Result<(), String> {
     if let Some(output_path) = state.output_path.as_deref() {
         if !output_path.exists() {
-            let _ = write_utf8_atomic(output_path, CANCEL_PAYLOAD);
+            if let Err(e) = write_utf8_atomic(output_path, CANCEL_PAYLOAD) {
+                eprintln!(
+                    "Warning: failed to write cancel payload to '{}': {e}",
+                    output_path.display()
+                );
+            }
         }
     }
     app.exit(0);
@@ -283,7 +298,7 @@ pub fn run() {
                         for item in &manifest.items {
                             if !item.path.is_empty() {
                                 let item_path = Path::new(&item.path);
-                                if item_path.exists() {
+                                if item_path.is_file() {
                                     let _ = scope.allow_file(item_path);
                                 }
                             }
@@ -523,5 +538,47 @@ mod tests {
         assert_eq!(parsed.items[0].id, "101");
         assert_eq!(parsed.items[0].label, "DSC_0001.NEF");
         assert_eq!(parsed.items[0].path, r"C:\Temp\a.jpg");
+    }
+
+    #[test]
+    fn write_utf8_atomic_replaces_file_and_cleans_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "colorcode_atomic_ok_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("out.json");
+        let tmp_path = dir.join("out.json.tmp");
+
+        write_utf8_atomic(&path, r#"{"v":1}"#).expect("initial write");
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"v":1}"#);
+        assert!(!tmp_path.exists());
+
+        write_utf8_atomic(&path, r#"{"v":2}"#).expect("overwrite");
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"v":2}"#);
+        assert!(!tmp_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_utf8_atomic_propagates_tmp_write_error_without_corrupting_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "colorcode_atomic_err_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test dir");
+
+        let path = dir.join("out.json");
+        let tmp_dir = dir.join("out.json.tmp");
+        fs::write(&path, r#"{"original":true}"#).expect("write original");
+        fs::create_dir(&tmp_dir).expect("create blocking tmp dir");
+
+        let err = write_utf8_atomic(&path, r#"{"updated":true}"#).unwrap_err();
+        assert!(err.contains("Failed to write temporary output file"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"original":true}"#);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

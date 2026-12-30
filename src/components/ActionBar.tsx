@@ -36,10 +36,10 @@ export interface ActionBarProps {
   activePointColorCount: number;
   lrMergeCount?: number;
   batchMode?: boolean;
-  onApplyBatch?: () => Promise<void>;
+  onApplyBatch?: () => Promise<boolean | void>;
   batchApplyLabel?: string;
-  onApplyLightroom: () => Promise<void>;
-  onCancelLightroom: () => Promise<void>;
+  onApplyLightroom: () => Promise<boolean | void>;
+  onCancelLightroom: () => Promise<boolean | void>;
   onExportXmp: () => void;
   onCopyJson: () => Promise<boolean>;
   recipeSteps?: RecipeStep[];
@@ -90,7 +90,7 @@ export function ActionBar({
   activeSummaryLabel,
   existingGradeBanner,
 }: ActionBarProps) {
-  const [applyState, setApplyState] = useState<"idle" | "applied">("idle");
+  const [applyState, setApplyState] = useState<"idle" | "applying" | "applied">("idle");
   const [copyState, setCopyState] = useState<"idle" | "copied">("idle");
   const [recipeCopyState, setRecipeCopyState] = useState<"idle" | "copied">("idle");
   const [exportState, setExportState] = useState<"idle" | "saved">("idle");
@@ -100,15 +100,19 @@ export function ActionBar({
   const [isDragging, setIsDragging] = useState(false);
 
   const timersRef = useRef<number[]>([]);
+  const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const hasRecipe = !!recipeSteps && recipeSteps.length > 0;
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       for (const id of timersRef.current) {
         window.clearTimeout(id);
       }
+      timersRef.current = [];
     };
   }, []);
 
@@ -146,7 +150,12 @@ export function ActionBar({
   }, [showRecipe, showCalibration, showMaxShift]);
 
   const schedule = (fn: () => void, ms: number) => {
-    const id = window.setTimeout(fn, ms);
+    if (!mountedRef.current) return;
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((t) => t !== id);
+      if (!mountedRef.current) return;
+      fn();
+    }, ms);
     timersRef.current.push(id);
   };
 
@@ -183,26 +192,31 @@ export function ActionBar({
   const summaryLabel = activeSummaryLabel ?? defaultSummaryLabel;
 
   const handleApplyClick = async () => {
-    if (!canApply || applyState === "applied") return;
-    // Brief peak-end confirmation morph (< 250ms) before finishing session
-    setApplyState("applied");
-    await new Promise<void>((resolve) => {
-      schedule(resolve, 210);
-    });
+    if (!canApply || applyState === "applying" || applyState === "applied") return;
+    setApplyState("applying");
     try {
-      if (batchMode && onApplyBatch) {
-        await onApplyBatch();
-      } else {
-        await onApplyLightroom();
+      const result =
+        batchMode && onApplyBatch
+          ? await onApplyBatch()
+          : await onApplyLightroom();
+      if (!mountedRef.current) return;
+      if (result === false) {
+        setApplyState("idle");
+        return;
       }
-    } finally {
+      setApplyState("applied");
       schedule(() => setApplyState("idle"), 1200);
+    } catch {
+      if (mountedRef.current) {
+        setApplyState("idle");
+      }
     }
   };
 
   const handleCopyClick = async () => {
     if (!canApply) return;
     const ok = await onCopyJson();
+    if (!mountedRef.current) return;
     if (ok) {
       setCopyState("copied");
       schedule(() => setCopyState("idle"), 1400);
@@ -756,7 +770,11 @@ export function ActionBar({
           <button
             type="button"
             title="Cancel (Esc)"
-            onClick={() => void onCancelLightroom()}
+            onClick={() => {
+              void onCancelLightroom().catch(() => {
+                // IPC error surfaced by parent state
+              });
+            }}
             className="btn-surface flex h-9 flex-1 items-center justify-center rounded-[9px] bg-[#262626] px-3 text-[12px] font-medium text-[#d4d4d4] transition-all duration-150 hover:bg-[#2f2f2f] hover:text-[#f0f0f0] active:scale-[0.97]"
           >
             Cancel
@@ -764,7 +782,7 @@ export function ActionBar({
 
           <motion.button
             type="button"
-            disabled={!canApply}
+            disabled={!canApply || applyState === "applying"}
             title={batchMode ? applyButtonLabel : "Apply to Lightroom (Enter)"}
             onClick={() => void handleApplyClick()}
             animate={

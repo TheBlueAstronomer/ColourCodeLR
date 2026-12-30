@@ -67,7 +67,9 @@ describe("colorMixerSerializer & hue calibration", () => {
       { swatchId: "b1", targetRybHue: 240, targetStdHue: 245, deltaHueDeg: 15, deltaSat: 0, deltaLum: 0 },
     ];
 
-    // Without skin in band: average of 12° and 6° = 9° -> 9/30 * 100 = +30
+    // Without skin in band:
+    // Orange avg = (12° + 6°) / 2 = 9°, posThrowDeg = 30 -> 9/30 * 100 = +30
+    // Blue = +15°, posThrowDeg = 41 -> 15/41 * 100 = 36.585 -> +37
     const noSkin = buildColorMixerSettings([orange1, orange2, blue], shifts, 1, 30, {
       skinToneProtection: true,
       maxSkinHueShiftDeg: 1.5,
@@ -75,9 +77,18 @@ describe("colorMixerSerializer & hue calibration", () => {
     expect(noSkin.settings.HueAdjustmentOrange).toBe(30);
     expect(noSkin.settings.SaturationAdjustmentOrange).toBe(5);
     expect(noSkin.settings.LuminanceAdjustmentOrange).toBe(-2);
-    expect(noSkin.settings.HueAdjustmentBlue).toBe(50);
+    expect(noSkin.settings.HueAdjustmentBlue).toBe(37);
     expect(noSkin.skinCappedBands).toEqual([]);
     expect(noSkin.activeBandCount).toBe(2);
+
+    // Negative Blue shift uses measured negThrowDeg = 66.5 -> -33.25 / 66.5 * 100 = -50
+    const blueNeg = buildColorMixerSettings(
+      [blue],
+      [{ swatchId: "b1", targetRybHue: 220, targetStdHue: 196.75, deltaHueDeg: -33.25, deltaSat: 0, deltaLum: 0 }],
+      1,
+      30
+    );
+    expect(blueNeg.settings.HueAdjustmentBlue).toBe(-50);
 
     // With skin swatch in Orange band: Orange hue capped to ±1.5° -> +5
     const withSkin = buildColorMixerSettings([orange1, orange2, skin, blue], shifts, 1, 30, {

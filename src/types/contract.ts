@@ -365,7 +365,7 @@ export interface GuardrailConfig {
   skinToneProtection: boolean;         // default true
   maxSkinHueShiftDeg: number;          // default 1.5
   maxHueShiftDeg: number;              // default 25
-  strength: number;                    // 0-1, default 0.75
+  strength: number;                    // 0-1, default 1.0
 }
 
 export interface ExtractionResult {
